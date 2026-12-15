@@ -1,0 +1,747 @@
+import * as THREE from 'three';
+import { buildHouse, itemMesh, ghostMesh, playerMesh } from './house.js';
+import { BOOK, CIRCLE, SPOTS, SPAWN, blocked, tileAt, LOOKS, cleanLook } from './layout.js';
+import { Game, LEVELS, ROUND_TIME } from './game.js';
+import { cap, nameHint, cleanWord } from './words.js';
+import { isOffensive } from '../lib/wordfilter.js';
+import * as V from './voice.js';
+import * as Net from './net.js';
+import { createMinimap } from './minimap.js';
+
+const $ = (id) => document.getElementById(id);
+
+// ---------- renderer: low-res canvas scaled up, PS1 style ----------
+const canvas = $('view');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+renderer.setPixelRatio(1);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+scene.fog = new THREE.FogExp2(0x000000, 0.09);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 60);
+camera.rotation.order = 'YXZ';
+scene.add(camera);
+function resize() {
+  const w = Math.ceil(innerWidth / 3), h = Math.ceil(innerHeight / 3);
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+scene.add(new THREE.AmbientLight(0x404858, 0.9));
+const lamp = new THREE.PointLight(0xffb070, 6, 9, 1.6); // the book's candle glow
+lamp.position.set(BOOK.x, 1.6, BOOK.z); scene.add(lamp);
+const torch = new THREE.SpotLight(0xfff2d0, 14, 18, 0.5, 0.5, 1.5);
+torch.position.set(0.2, -0.15, 0); camera.add(torch); camera.add(torch.target); torch.target.position.set(0, 0, -1);
+
+const house = buildHouse(scene);
+const headlights = new THREE.SpotLight(0xfff8e0, 0, 40, 0.35, 0.6, 1); // the buyers arriving
+headlights.position.set(0, 1.2, 40); scene.add(headlights, headlights.target);
+const ghost = ghostMesh(); ghost.visible = false; scene.add(ghost);
+const minimap = createMinimap($('map'));
+
+// ---------- state ----------
+let mode = null;          // 'solo' | 'host' | 'client'
+let net = null, myId = 'me', myName = 'Investigator';
+let game = null;          // host only
+let cfg = null, snap = null;
+let started = false, ended = false;
+const names = {};         // id -> name (host lobby)
+const forms = {};         // id -> Dale's waiver answers (host)
+const looks = {};         // id -> { c, h, f } (host)
+const me = { x: SPAWN.x, z: SPAWN.z, yaw: 0, pitch: 0 };
+const others = new Map(); // id -> { mesh, x, z, ry, down }
+const itemMeshes = new Map();
+const voices = new Map(); // id -> PannerNode
+let held = null;
+
+// ---------- goofy menu dressing ----------
+// Each letter wobbles on its own; words stay together so lines only break between words.
+let li = 0;
+$('title').innerHTML = $('title').textContent.split(' ').map((w) => `<span class="word">${[...w].map((ch) => `<span style="animation-delay:${(li++ * 0.09).toFixed(2)}s">${ch}</span>`).join('')}</span>`).join(' ');
+const SPLASHES = ['Now with 40% less ghost!', 'Do NOT say his name!', 'Dale approved! ★★☆☆☆', 'Contains one (1) casserole!', 'Lowest bid guaranteed!',
+  'Ghost not included (he lives there)!', 'Literally unplayable! (don\'t say literally)', 'As seen on a bus bench!', 'Now 3D!', 'Smells like a basement!'];
+$('splash').textContent = SPLASHES[(Math.random() * SPLASHES.length) | 0];
+const firstTouch = () => { V.ctx.resume(); if (!cfg) V.startMenuMusic(); removeEventListener('pointerdown', firstTouch); removeEventListener('keydown', firstTouch); };
+addEventListener('pointerdown', firstTouch); addEventListener('keydown', firstTouch); // browsers only allow audio after a click or key
+let lastBoing = 0;
+document.addEventListener('pointerover', (e) => { if (e.target.closest?.('button') && performance.now() - lastBoing > 120) { lastBoing = performance.now(); V.sfx.boing(); } });
+document.addEventListener('click', (e) => { if (e.target.closest?.('button')) V.sfx.click(); });
+
+// ---------- your look: color, hat, face, with a spinning preview ----------
+let myLook = cleanLook((() => { try { return JSON.parse(localStorage.psh_look); } catch { return null; } })());
+const prev = { r: new THREE.WebGLRenderer({ canvas: $('lookPreview'), antialias: false }), s: new THREE.Scene(), cam: new THREE.PerspectiveCamera(35, 120 / 150, 0.1, 20), m: null };
+prev.r.setPixelRatio(0.8); prev.r.setSize(120, 150, false); prev.r.setClearColor(0x2a1d10);
+prev.s.add(new THREE.AmbientLight(0xffffff, 1.6)); const pl = new THREE.DirectionalLight(0xffffff, 2); pl.position.set(1, 2, -2); prev.s.add(pl);
+prev.cam.position.set(0, 1.5, -3.2); prev.cam.lookAt(0, 1.2, 0);
+function showLook() {
+  localStorage.psh_look = JSON.stringify(myLook);
+  prev.m?.removeFromParent(); prev.m = playerMesh(0, null, myLook); prev.s.add(prev.m);
+  $('hatName').textContent = LOOKS.hats[myLook.h]; $('faceName').textContent = LOOKS.faces[myLook.f];
+  for (const b of $('lookColors').children) b.setAttribute('aria-pressed', String(+b.dataset.c === myLook.c));
+}
+LOOKS.colors.forEach((c, i) => {
+  const b = document.createElement('button');
+  b.className = 'swatch'; b.dataset.c = i; b.style.background = '#' + c.toString(16).padStart(6, '0'); b.setAttribute('aria-label', 'Shirt color ' + (i + 1));
+  b.onclick = () => { myLook.c = i; showLook(); };
+  $('lookColors').append(b);
+});
+document.querySelectorAll('.look .arrow').forEach((b) => (b.onclick = () => {
+  const k = b.dataset.k, n = (k === 'h' ? LOOKS.hats : LOOKS.faces).length;
+  myLook[k] = (myLook[k] + +b.dataset.d + n) % n; showLook();
+}));
+showLook();
+
+// ---------- settings (menu button, or Esc in a round) ----------
+const SET_KEYS = { sMaster: 'master', sMusic: 'music', sVoices: 'voices', sTeam: 'team' };
+const settings = Object.assign({ master: 100, music: 70, voices: 100, team: 100, sens: 100, invert: false },
+  (() => { try { return JSON.parse(localStorage.psh_settings); } catch { return {}; } })());
+function applySettings() {
+  localStorage.psh_settings = JSON.stringify(settings);
+  V.setVolumes({ master: settings.master / 100, music: settings.music / 100, voices: settings.voices / 100, team: settings.team / 100 });
+  for (const [id, k] of [...Object.entries(SET_KEYS), ['sSens', 'sens']]) { $(id).value = settings[k]; $(id).nextElementSibling.textContent = settings[k] + '%'; }
+  $('sInvert').checked = settings.invert;
+}
+for (const [id, k] of [...Object.entries(SET_KEYS), ['sSens', 'sens']]) $(id).oninput = () => { settings[k] = +$(id).value; applySettings(); };
+$('sInvert').onchange = () => { settings.invert = $('sInvert').checked; applySettings(); };
+applySettings();
+const inRound = () => cfg && !ended;
+function openSettings() { $('sQuit').classList.toggle('hide', !inRound()); $('sNote').classList.toggle('hide', !inRound()); $('settings').classList.remove('hide'); keys.clear(); $('sClose').focus(); }
+function closeSettings() { $('settings').classList.add('hide'); if (inRound() && !introOn) canvas.requestPointerLock?.()?.catch?.(() => {}); }
+const settingsOpen = () => !$('settings').classList.contains('hide');
+$('setBtn').onclick = openSettings;
+$('sClose').onclick = closeSettings;
+$('sQuit').onclick = () => location.reload();
+// The browser eats Esc to release the mouse, so losing the mouse mid-round is our cue.
+document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && inRound() && !typing && !introOn) openSettings(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && settingsOpen()) { closeSettings(); e.stopImmediatePropagation(); } }, true);
+
+// ---------- lobby ----------
+$('name').value = localStorage.psh_name || '';
+function levelLoop() {
+  const l = V.level();
+  for (const m of [$('lobbyMeter'), $('hudMeter')]) {
+    m.querySelector('i').style.width = Math.min(100, (l / (V.cal.normal * 2.5)) * 100) + '%';
+    m.querySelector('.z1').style.left = (0.45 / 2.5) * 100 + '%';
+    m.querySelector('.z2').style.left = (1.9 / 2.5) * 100 + '%';
+  }
+  requestAnimationFrame(levelLoop);
+}
+$('micBtn').onclick = async () => {
+  try {
+    await V.ctx.resume();
+    await V.startMic();
+    $('micBtn').textContent = 'Mic on'; $('micBtn').disabled = true; $('calBtn').disabled = false;
+    $('srInfo').textContent = V.canRecognize
+      ? 'Speech recognition: available. The ghost will hear what you say.'
+      : 'This browser has no speech recognition (Firefox). Press Enter in game to type your lines.';
+    levelLoop();
+  } catch (e) { $('srInfo').textContent = 'Mic blocked: ' + e.message + '. You can still play by typing (Enter).'; }
+};
+$('calBtn').onclick = async () => {
+  $('calBtn').disabled = true; $('calInfo').textContent = 'Talk normally now...';
+  const p = await V.calibrate(3);
+  $('calInfo').textContent = p > 0.01 ? 'Got it. Left red line = whisper, right red line = shout.' : 'Heard nothing. Using defaults.';
+  $('calBtn').disabled = false;
+};
+function setName() { myName = ($('name').value.trim() || 'Investigator').slice(0, 14); localStorage.psh_name = myName; }
+
+// ---------- Dale's liability waiver: each player's words, filtered, fed into the round ----------
+let myForm = null;
+function askWaiver() {
+  if (myForm) return Promise.resolve(myForm);
+  $('wSig').textContent = myName;
+  $('waiver').classList.remove('hide');
+  $('w1').focus();
+  return new Promise((done) => {
+    $('wNoName').onchange = () => { if (!$('wNoName').checked) { $('wNoName').checked = true; $('wErr').textContent = 'Dale re-checked that box for you.'; } };
+    $('wGo').onclick = () => {
+      const words = [];
+      for (const id of ['w1', 'w2', 'w3', 'w4']) {
+        const raw = $(id).value.trim();
+        if (!raw) continue; // blanks are fine: Dale fills them in himself
+        const w = cleanWord(raw);
+        if (!w) {
+          $('wErr').textContent = isOffensive(raw) ? `Dale's lawyer said absolutely not to "${raw}".` : `"${raw}" isn't one normal word. Letters only, please.`;
+          $(id).focus(); V.sfx.knock(0.4); return;
+        }
+        words.push(w);
+      }
+      const form = { words };
+      V.sfx.click();
+      $('waiver').classList.add('hide');
+      myForm = form; done(form);
+    };
+  });
+}
+
+$('soloBtn').onclick = async () => { setName(); mode = 'solo'; myId = 'me'; names[myId] = myName; looks[myId] = myLook; forms[myId] = await askWaiver(); startRound(); };
+$('hostBtn').onclick = async () => {
+  setName();
+  const code = Math.random().toString(36).slice(2, 6).toUpperCase();
+  $('netInfo').textContent = 'Opening room...';
+  try {
+    net = await Net.host(code, V.micStream, { onMessage: hostOnMessage, onLeave: hostOnLeave, onStream: addVoice });
+  } catch (e) { $('netInfo').textContent = 'Could not open a room: ' + e.message; return; }
+  mode = 'host'; myId = net.id; names[myId] = myName; looks[myId] = myLook;
+  forms[myId] = await askWaiver();
+  $('netInfo').textContent = ''; $('codeShow').textContent = code; $('room').textContent = 'Room ' + code;
+  $('waiting').classList.remove('hide'); $('startBtn').classList.remove('hide');
+  showRoster();
+};
+$('joinBtn').onclick = async () => {
+  setName();
+  const code = $('code').value.trim().toUpperCase();
+  if (code.length !== 4) { $('netInfo').textContent = 'Room codes are 4 letters.'; return; }
+  $('netInfo').textContent = 'Knocking...';
+  try {
+    net = await Net.join(code, V.micStream, { onMessage: clientOnMessage, onLeave: () => log('The host left. The house is quiet now.'), onStream: addVoice });
+  } catch (e) { $('netInfo').textContent = 'Could not join: ' + (e.message || e.type); return; }
+  mode = 'client'; myId = net.id;
+  net.send({ t: 'hello', name: myName, look: myLook, form: await askWaiver() });
+  $('netInfo').textContent = 'In the room. Waiting for the host to start.';
+  $('room').textContent = 'Room ' + code;
+};
+$('startBtn').onclick = () => startRound();
+$('againBtn').onclick = () => { if (mode !== 'client') startRound(); };
+function showRoster() { $('roster').textContent = Object.values(names).map((n) => n + ' ✓').join(', '); }
+
+// ---------- host ----------
+function hostOnMessage(from, m) {
+  if (m.t === 'hello') {
+    names[from] = String(m.name || 'Investigator').slice(0, 14);
+    forms[from] = m.form && typeof m.form === 'object' ? m.form : {}; // Game re-checks every word
+    looks[from] = cleanLook(m.look);
+    showRoster();
+    net.roster(Object.keys(names));
+    net.broadcast({ t: 'roster', ids: Object.keys(names) });
+    if (game) { game.addPlayer(from, names[from], looks[from]); net.send(from, { t: 'cfg', cfg: game.config() }); }
+    return;
+  }
+  if (!game) return;
+  if (m.t === 'pos') game.move(from, +m.x, +m.z, +m.ry, +m.loud || 0);
+  else if (m.t === 'use') game.use(from);
+  else if (m.t === 'photo') game.photo(from, !!m.hit);
+  else if (m.t === 'say') game.say(from, String(m.text).slice(0, 200), ['whisper', 'normal', 'shout'].includes(m.vol) ? m.vol : 'normal');
+}
+function hostOnLeave(id) {
+  delete names[id]; showRoster();
+  game?.removePlayer(id);
+  others.get(id)?.mesh.removeFromParent(); others.delete(id);
+}
+
+function startRound() {
+  const ids = Object.keys(names);
+  game = new Game((Math.random() * 2 ** 31) | 0, ids, forms);
+  for (const id of ids) { game.addPlayer(id, names[id], looks[id]); game.players[id].name = names[id]; }
+  applyCfg(game.config());
+  if (mode === 'host') net.broadcast({ t: 'cfg', cfg: game.config() });
+}
+
+// Host: route an action to the game directly; client: send it.
+const act = (m) => (game ? hostOnMessage(myId, m) : net?.send(m));
+
+// ---------- client ----------
+function clientOnMessage(_, m) {
+  if (m.t === 'cfg') applyCfg(m.cfg);
+  else if (m.t === 'snap') snap = m.s;
+  else if (m.t === 'ev') m.ev.forEach(onEvent);
+  else if (m.t === 'roster') net.roster(m.ids);
+}
+
+// ---------- round setup ----------
+function applyCfg(c) {
+  cfg = c; ended = false; snap = null;
+  for (const m of itemMeshes.values()) m.removeFromParent();
+  itemMeshes.clear(); held = null;
+  for (const it of cfg.items) { const m = itemMesh(it); scene.add(m); itemMeshes.set(it.id, m); }
+  Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 2, z: SPAWN.z, yaw: 0.6, pitch: 0 }); // facing into the house, toward the book
+  $('lobby').classList.add('hide'); $('end').classList.add('hide'); $('hud').classList.remove('hide');
+  headlightsDone = false; house.door.rotation.y = 0; minimap.resetFog();
+  V.stopMenuMusic(); V.startAmbience();
+  buildIntroCrew(c.crew || []);
+  playIntro(started ? INTRO_AGAIN : introScript(c));
+  if (!started) {
+    started = true;
+    if (V.canRecognize && V.micStream) V.startRecognition(onSpeech, (s) => { if (s === 'not-allowed') log('Speech recognition was blocked. Press Enter to type.'); });
+  }
+}
+
+// ---------- intro: Dale's call sets up the story ----------
+// Camera shots: [from, to, lookAt]. The camera drifts from 'from' to 'to' while Dale talks.
+const SHOTS = {
+  door: [[16.5, 1.7, 31.6], [14.2, 1.65, 29.4], [12.5, 0.9, 26.25]],
+  crew: [[13.4, 1.8, 24.4], [14.0, 1.7, 25.0], [15.9, 0.9, 30.0]],
+  crew2: [[20.2, 1.5, 26.0], [19.6, 1.45, 26.6], [15.6, 0.8, 30.2]],
+  sign: [[16.6, 1.55, 30.2], [17.6, 1.6, 31.0], [18.25, 1.6, 32.5]],
+  hall: [[4.5, 1.6, 16.25], [19, 1.6, 16.25], [40, 1.4, 16.25]],
+  book: [[13.6, 1.45, 27.8], [12.9, 1.25, 27.1], [12.5, 0.9, 26.0]],
+  kitchen: [[19.5, 1.7, 11], [26.5, 1.7, 10.5], [29, 1.1, 3.75]],
+  front: [[13, 1.6, 27.5], [15, 1.6, 29.5], [16.25, 1.2, 32.5]],
+  peek: [[31, 1.6, 16.6], [36, 1.6, 16.9], [36.25, 1.3, 11]], // ends square in the bedroom doorway
+};
+// The crew goofs off by the front door while Dale talks. Everyone gets a different bit.
+const ANTICS = ['spin', 'hop', 'faceplant', 'dance', 'bonk', 'corner'];
+const CREW_SPOTS = [[15.3, 30.0], [17.2, 30.3], [16.3, 28.9], [14.4, 29.2]];
+let introCrew = [];
+function buildIntroCrew(crew) {
+  introCrew.forEach((c) => c.mesh.removeFromParent());
+  const bits = ANTICS.slice().sort(() => Math.random() - 0.5);
+  introCrew = crew.slice(0, 4).map((p, i) => {
+    const mesh = playerMesh(i, p.name, p.look), [x, z] = CREW_SPOTS[i];
+    mesh.position.set(x, 0, z); scene.add(mesh);
+    return { mesh, x, z, bit: bits[i], ph: Math.random() * 6 };
+  });
+}
+function animateIntroCrew(t) {
+  for (const c of introCrew) {
+    const m = c.mesh, k = t + c.ph;
+    m.visible = introOn;
+    m.position.set(c.x, 0, c.z); m.rotation.set(0, Math.PI * 0.8, 0);
+    if (c.bit === 'spin') m.rotation.y = k * 9;
+    if (c.bit === 'hop') m.position.y = Math.abs(Math.sin(k * 5)) * 0.45;
+    if (c.bit === 'faceplant') { m.rotation.x = -Math.PI / 2; m.position.y = 0.3 + (Math.sin(k * 13) > 0.97 ? 0.08 : 0); } // occasional twitch
+    if (c.bit === 'dance') { m.rotation.z = Math.sin(k * 6) * 0.35; m.rotation.y = Math.PI * 0.8 + Math.sin(k * 3) * 0.8; m.position.y = Math.abs(Math.sin(k * 6)) * 0.1; }
+    if (c.bit === 'bonk') { m.rotation.y = 0; m.position.z = 31.2 + Math.max(0, Math.sin(k * 3)) * 0.9; m.position.x = 16.25; } // walks into the front door, again
+    if (c.bit === 'corner') { m.rotation.y = Math.PI * 1.25; m.position.set(13.3, 0, 31.6); } // just staring into the corner
+  }
+}
+function introScript(c) {
+  const q = c.waiverQuote;
+  return [
+    ['crew', "Hi! Dale, Dream Key Realty! Thanks for taking this one. You were the cheapest crew online. By a lot."],
+    ['crew2', c.crew?.length > 1 ? "I can hear you all goofing around. Love the energy. Please don't touch anything. Or each other." : "Just you, huh? The website said 'a full crew'. Sure. Great. Love that."],
+    ['sign', "Your website said, quote, ghosts removed or your money back, maybe. Love the confidence."],
+    ['hall', 'So! Thirteen Maple Court. Great bones. The previous owner died here and never fully moved out.'],
+    ['book', "The last crew left a book in the living room. And one shoe. Don't ask about the shoe."],
+    q && ['kitchen', `Also, ${q.name}, I read your waiver. You wrote "${q.word}". Just "${q.word}". I've been thinking about it all day.`],
+    ['front', 'Buyers come at nine. He needs to be gone before they ring that doorbell.'],
+    ['peek', "Oh, and he gets really upset when people say his name. Nobody knows his name. Good luck! Mwah!"],
+  ].filter(Boolean);
+}
+const INTRO_AGAIN = [['crew', "Dale! Another listing, same problem. Buyers at nine. There's a book in the living room. You know the drill."]];
+let introOn = false, introSkip = null, cine = null;
+// Dale's caller ID photo: a tiny pixel realtor with too many teeth.
+(function drawDale() {
+  const g = $('dalePic').getContext('2d');
+  g.fillStyle = '#7ab0e0'; g.fillRect(0, 0, 32, 32);
+  g.fillStyle = '#e0b088'; g.fillRect(9, 7, 14, 17);
+  g.fillStyle = '#3a2410'; g.fillRect(8, 4, 16, 5); g.fillRect(8, 4, 3, 9); g.fillRect(20, 3, 5, 3);
+  g.fillStyle = '#111'; g.fillRect(11, 12, 4, 2); g.fillRect(17, 12, 4, 2);
+  g.fillStyle = '#fff'; g.fillRect(11, 18, 10, 3); g.fillStyle = '#bbb'; for (let x = 12; x < 21; x += 2) g.fillRect(x, 18, 1, 3);
+  g.fillStyle = '#203060'; g.fillRect(5, 25, 22, 7); g.fillStyle = '#c8202a'; g.fillRect(15, 25, 2, 7);
+})();
+async function playIntro(lines) {
+  introOn = true; $('intro').classList.remove('hide');
+  $('hud').classList.add('hide');
+  let skipped = false;
+  const skip = new Promise((r) => (introSkip = () => { skipped = true; r(); }));
+  const callStart = performance.now();
+  const clock = setInterval(() => { const sec = ((performance.now() - callStart) / 1000) | 0; $('callTime').textContent = `00:${String(sec).padStart(2, '0')}`; }, 250);
+  $('introLine').textContent = '';
+  cine = { shot: SHOTS[lines[0][0]], t0: performance.now(), dur: 2500 };
+  await Promise.race([new Promise((r) => setTimeout(r, 900)), skip]);
+  V.sfx.pickupPhone();
+  for (const [shot, line] of lines) {
+    if (skipped) break;
+    const dur = 2000 + line.length * 70;
+    cine = { shot: SHOTS[shot], t0: performance.now(), dur, peek: shot === 'peek' };
+    $('introLine').textContent = line;
+    // Some browsers never report the end of speech (or have no voice), so cap the wait by length.
+    await Promise.race([new Promise((r) => V.speak(line, 'realtor', r)), new Promise((r) => setTimeout(r, 2000 + line.length * 90)), skip]);
+    if (shot === 'peek' && !skipped) { V.sfx.sting(); await new Promise((r) => setTimeout(r, 700)); }
+  }
+  clearInterval(clock);
+  window.speechSynthesis?.cancel();
+  introOn = false; introSkip = null; cine = null; $('intro').classList.add('hide'); $('hud').classList.remove('hide');
+  log('Find the book in the living room. Read it together.');
+  canvas.requestPointerLock?.()?.catch?.(() => {});
+}
+$('intro').addEventListener('click', () => introSkip?.());
+addEventListener('keydown', (e) => { if (introOn && e.code === 'Space') introSkip?.(); });
+
+// The ghost talks: voice + subtitle. He's '???' until someone slips and the crew learns his name.
+function ghostTalk(text) {
+  V.speak(text, 'ghost');
+  subtitle(snap?.nameKnown ? cap(cfg.ghostName.first) : '???', text, 'ghost');
+}
+
+// ---------- subtitles ----------
+let subT = 0;
+function subtitle(who, text, cls = '') {
+  $('sub').className = cls;
+  $('sub').innerHTML = `<b>${who}:</b> ${esc(text)}`;
+  clearTimeout(subT);
+  subT = setTimeout(() => ($('sub').innerHTML = ''), Math.max(3000, text.length * 75));
+}
+
+// ---------- input ----------
+const keys = new Set();
+let typing = false;
+addEventListener('keydown', (e) => {
+  if (typing) {
+    if (e.key === 'Escape') closeType();
+    return;
+  }
+  if (!cfg || ended || introOn || settingsOpen()) return;
+  keys.add(e.code);
+  if (e.code === 'Enter') { openType(); e.preventDefault(); }
+  if (e.code === 'KeyE') act({ t: 'use' });
+  if (e.code === 'KeyF') takePhoto();
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+canvas.addEventListener('click', () => { if (cfg && !ended) canvas.requestPointerLock?.()?.catch?.(() => {}); });
+addEventListener('mousemove', (e) => {
+  if (document.pointerLockElement !== canvas) return;
+  const k = 0.0025 * settings.sens / 100;
+  me.yaw -= e.movementX * k;
+  me.pitch = Math.max(-1.3, Math.min(1.3, me.pitch - e.movementY * k * (settings.invert ? -1 : 1)));
+});
+function openType() { typing = true; keys.clear(); $('typebox').classList.remove('hide'); $('typed').value = ''; $('typed').focus(); document.exitPointerLock?.(); }
+function closeType() { typing = false; $('typebox').classList.add('hide'); $('typed').blur(); }
+$('typed').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.stopPropagation(); // otherwise the window handler sees Enter and reopens the box
+  let text = $('typed').value.trim();
+  closeType();
+  canvas.requestPointerLock?.()?.catch?.(() => {});
+  if (!text) return;
+  let vol = 'normal';
+  if (/^\(.*\)$/.test(text)) { vol = 'whisper'; text = text.slice(1, -1); }
+  else if (text === text.toUpperCase() && /[A-Z]/.test(text)) vol = 'shout';
+  sendSpeech(text, vol);
+});
+
+function onSpeech(text) {
+  if (performance.now() < V.ttsUntil) return; // that was the game's own voice coming out of the speakers
+  sendSpeech(text, V.volClass(V.recentLevel()));
+}
+function sendSpeech(text, vol) {
+  $('heardMe').textContent = `you (${vol}): "${text}"`;
+  act({ t: 'say', text, vol });
+}
+
+let lastPhoto = 0;
+function takePhoto() {
+  const now = performance.now();
+  if (now - lastPhoto < 2500) return;
+  lastPhoto = now;
+  $('flash').style.transition = 'none'; $('flash').style.opacity = 0.9;
+  requestAnimationFrame(() => { $('flash').style.transition = 'opacity .6s'; $('flash').style.opacity = 0; });
+  let hit = false;
+  if (ghost.visible) {
+    const p = ghost.position.clone().setY(1.6);
+    const ndc = p.clone().project(camera);
+    hit = Math.abs(ndc.x) < 0.9 && Math.abs(ndc.y) < 0.9 && ndc.z < 1 && p.distanceTo(camera.position) < 14;
+  }
+  act({ t: 'photo', hit });
+}
+
+// ---------- events from the host ----------
+function onEvent(e) {
+  if (e.to && e.to !== myId) return;
+  switch (e.type) {
+    case 'msg': log(e.text); break;
+    case 'chime': V.sfx.chime(); break;
+    case 'knock': V.sfx.knock(); log('*thud* from the living room.'); break;
+    case 'throw': V.sfx.thud(); break;
+    case 'flash': V.sfx.flash(); break;
+    case 'summon': // gets worse every time someone slips
+      V.sfx.summon(); flicker = 1.2;
+      setTimeout(() => ghostTalk(e.text), 600);
+      if (e.n === 2) { blackout = 6; log(`${e.name} said it again. The lights went with it.`); }
+      if (e.n === 3) { toast(e.id === myId ? 'HE IS COMING FOR YOU' : `HE'S AFTER ${e.name.toUpperCase()}`, 2500); }
+      break;
+    case 'ghostSay': ghostTalk(e.text); break;
+    case 'called': V.sfx.summon(); toast("HE'S IN THE CIRCLE", 2000); break;
+    case 'broke': V.sfx.knock(1.5); toast('HE BROKE FREE', 2000); break;
+    case 'parrot': V.speak(e.text, 'ghost'); subtitle('??? (in your voice, almost)', e.text, 'ghost'); break;
+    case 'heard': toast(`YOU SAID: "${e.text}"`, 3000); break;
+    case 'emergency': V.sfx.summon(); break;
+    case 'hunt': toast('RUN', 1200); V.sfx.sting(); break;
+    case 'won': ended = true; V.sfx.chime(); setTimeout(() => showEnd(e), 3500); break; // let his last words land
+    case 'lost':
+      ended = true;
+      if (e.reason === 'buyers') { V.sfx.doorbell(); house.door.rotation.y = -1.3; subtitle('Buyers', "Hellooo? We're a little early!"); }
+      setTimeout(() => showEnd(e), e.reason === 'buyers' ? 3000 : 800);
+      break;
+  }
+}
+
+function log(text) {
+  const d = document.createElement('div'); d.textContent = text; $('log').prepend(d);
+  setTimeout(() => (d.style.opacity = 0), 6000); setTimeout(() => d.remove(), 7000);
+  while ($('log').children.length > 6) $('log').lastChild.remove();
+}
+let toastT = 0;
+function toast(text, ms) { $('toast').textContent = text; clearTimeout(toastT); toastT = setTimeout(() => ($('toast').textContent = ''), ms); }
+
+const REVIEWS = [
+  '"They screamed the whole time but the casserole survived." — Dale, Dream Key Realty',
+  '"Four stars. The ghost is gone. So is the banister." — Dale',
+  '"I asked for an eviction, not a seance." — Dale',
+  '"Would hire again, legally I have to say that." — Dale',
+];
+function showEnd(e) {
+  ended = true; V.setDrone(0);
+  document.exitPointerLock?.();
+  $('endTitle').textContent = e.type === 'won' ? 'EVICTED.' : 'YOU LOST THE LISTING.';
+  $('endWhy').textContent = e.type === 'won' ? `${cap(e.full)} has left the property.` : e.why;
+  $('endRows').innerHTML = e.pay.rows.map(([k, v]) => `<tr><td>${k}</td><td>${v < 0 ? '-' : ''}$${Math.abs(v)}</td></tr>`).join('')
+    + `<tr><td><b>Paid</b></td><td><b>$${e.pay.total}</b></td></tr>`;
+  const funny = e.stats.mishears.length ? ` Best mishear: "${e.stats.mishears[e.stats.mishears.length - 1]}".` : '';
+  $('endStats').textContent = `You summoned him ${e.stats.summons} time${e.stats.summons === 1 ? '' : 's'}. He answered to "${e.first}".${funny}`;
+  $('endReview').textContent = REVIEWS[(Math.random() * REVIEWS.length) | 0];
+  $('againBtn').classList.toggle('hide', mode === 'client');
+  $('endWait').textContent = mode === 'client' ? 'Waiting for the host to pick the next house.' : '';
+  $('end').classList.remove('hide');
+}
+
+// ---------- voice chat in 3D ----------
+function addVoice(id, stream) {
+  const a = new Audio(); a.srcObject = stream; a.muted = true; a.play().catch(() => {}); // Chrome won't pipe WebRTC into WebAudio without this
+  const src = V.ctx.createMediaStreamSource(stream);
+  const pan = V.ctx.createPanner();
+  Object.assign(pan, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 2, rolloffFactor: 1.3, maxDistance: 40 });
+  src.connect(pan).connect(V.team);
+  voices.set(id, pan);
+}
+
+// ---------- book ----------
+const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+// Later pages stay stuck together until the steps before them are done, so nobody can recite ahead.
+const STUCK = '<div class="step"><i>(The next pages are stuck together. Something sticky. Finish this page first.)</i></div>';
+function bookHtml() {
+  const s = snap, g = cfg.ghostName;
+  const inBook = (half) => s.items.find((it) => cfg.items[it.id].kind === 'deed' && cfg.items[it.id].half === half)?.inBook;
+  const sur = g.sur.map((w, i) => (inBook(i) ? `<span class="name">${cap(w)}</span>` : '<span class="redact">xxxxxx</span>')).join('-');
+  const firstName = s.nameKnown ? `<span class="name">${cap(g.first)}</span>` : nameHint(g.first);
+  const step = s.step;
+  const placed = (i) => s.items.find((it) => it.id === cfg.wanted[i]).spot === i;
+  const offerings = cfg.wanted.map((id, i) => `<div class="line ${placed(i) ? 'done' : ''}">the ${esc(cfg.items[id].label.toUpperCase())} upon the ${SPOTS[i].name}</div>`).join('');
+  // Words the crew said earlier and the book wrote back are underlined: show, don't tell.
+  const crew = new Set(s.crewWords || []);
+  const words = (t) => esc(t).split(' ').map((w) => (crew.has(w) ? `<u title="you said this">${w}</u>` : w)).join(' ');
+  const lineHtml = (l, i) => {
+    const cls = s.relayIdx > i ? 'done' : step === 2 && s.relayIdx === i ? 'now' : '';
+    return `<div class="line ${cls}">${i + 1}. "${words(l)}"</div>`;
+  };
+  const alive = s.players.filter((p) => !p.down).length;
+  const page = (n, html) => (step < n ? (step === n - 1 ? STUCK : '') : html);
+  return `<h3>THE RITE OF EVICTION</h3><div class="sub">for the recently deceased, and the reluctant</div>
+    <div>He answers to: <b>${firstName}</b> ${s.nameKnown ? '<i>(please stop saying it)</i>' : ''}</div>
+    <div>Surname (see deed): ${sur}</div>
+    <div class="step ${s.deeds >= 2 ? 'done' : ''}">I. Return the torn deed to this book. (${s.deeds}/2)</div>
+    <div class="step">II. Place the offerings:${offerings}</div>
+    ${page(1, `<div class="step ${step > 1 ? 'done' : 'now'}">III. All of you, inside the circle, <b>whisper</b>:<div class="line">"${words(s.whisper || '')}"</div>
+      <div class="line">(${s.whisperDone.length}/${alive} whispered)</div></div>`)}
+    ${page(2, `<div class="step ${step > 2 ? 'done' : ''}">IV. The invocation. One voice per line. No voice twice in a row.
+      ${(s.lines || []).map(lineHtml).join('')}</div>`)}
+    ${page(3, `<div class="step ${step === 3 ? 'now' : step > 3 ? 'done' : ''}">V. Now, and only now, <b>call him in</b>. All of you inside the circle. One of you says his full name:
+      <div class="line">"${firstName} ${sur}"</div></div>
+      <div class="step ${step === 4 ? 'now' : ''}">VI. While he stands in the circle, anyone says:<div class="line">"${words(s.evict || '')}"</div>
+      <div class="line"><i>He will not stand there for long.</i></div></div>`)}
+    ${s.emergency ? `<div class="step now"><b>EMERGENCY. EVERYONE SHOUT:</b><div class="line">"${esc(s.emergency.line)}"</div></div>` : ''}`;
+}
+
+// ---------- main loop ----------
+let headlightsDone = false, headSweep = -1;
+let blackout = 0;
+let flicker = 0, sendT = 0, lastT = performance.now(), bob = 0;
+let stepDist = 0, nextCreak = 12, nextBeat = 0, lastHeld = null, wasNearBook = false;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+// Menu background: the camera drifts around the living room while he waits by the book.
+function menuFrame(now) {
+  if (prev.m) { prev.m.rotation.y = now / 900; prev.r.render(prev.s, prev.cam); }
+  const a = now * 0.00007;
+  camera.position.set(BOOK.x + Math.cos(a) * 4.6, 1.7, BOOK.z + Math.sin(a) * 4.6);
+  camera.lookAt(BOOK.x, 1.3, BOOK.z);
+  ghost.visible = true;
+  ghost.position.set(BOOK.x + 1.4, 0.1 + Math.sin(now / 400) * 0.08, BOOK.z - 1.3);
+  ghost.rotation.y = Math.atan2(camera.position.x - ghost.position.x, camera.position.z - ghost.position.z);
+  torch.intensity = 10;
+}
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  if (!cfg) { menuFrame(now); renderer.render(scene, camera); return; }
+
+  const loud = V.level();
+  // Host runs the game and shares it.
+  if (game) {
+    game.move(myId, me.x, me.z, me.yaw, loud);
+    const evs = game.update(dt);
+    for (const e of evs) if (e.type === 'won' || e.type === 'lost') Object.assign(e, { pay: game.payout(), stats: game.stats, full: cfg.full, first: cfg.ghostName.first });
+    evs.forEach(onEvent);
+    snap = game.snapshot();
+    sendT -= dt;
+    if (mode === 'host') {
+      if (evs.length) net.broadcast({ t: 'ev', ev: evs });
+      if (sendT <= 0) { net.broadcast({ t: 'snap', s: snap }); sendT = 0.1; }
+    }
+  } else if (net) {
+    sendT -= dt;
+    if (sendT <= 0) { net.send({ t: 'pos', x: me.x, z: me.z, ry: me.yaw, loud }); sendT = 0.1; }
+  }
+  if (!snap) { renderer.render(scene, camera); return; }
+
+  const mine = snap.players.find((p) => p.id === myId);
+  const down = !!mine?.down;
+  $('down').classList.toggle('hide', !down || ended);
+
+  // Move.
+  if (!down && !typing && !ended && !introOn) {
+    const sp = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 5.2 : 3.2;
+    let mx = 0, mz = 0;
+    if (keys.has('KeyW')) mz -= 1; if (keys.has('KeyS')) mz += 1;
+    if (keys.has('KeyA')) mx -= 1; if (keys.has('KeyD')) mx += 1;
+    const len = Math.hypot(mx, mz);
+    if (len) {
+      const s = Math.sin(me.yaw), c = Math.cos(me.yaw);
+      const dx = (mx * c + mz * s) / len * sp * dt, dz = (-mx * s + mz * c) / len * sp * dt;
+      const ox = me.x, oz = me.z;
+      if (!blocked(me.x + dx, me.z)) me.x += dx;
+      if (!blocked(me.x, me.z + dz)) me.z += dz;
+      bob += dt * sp * 2.2;
+      // Footsteps, by floor type.
+      stepDist += Math.hypot(me.x - ox, me.z - oz);
+      if (stepDist > (sp > 4 ? 0.95 : 0.75)) {
+        stepDist = 0;
+        const ch = tileAt(me.x, me.z);
+        V.sfx.step({ L: 'carpet', B: 'carpet', K: 'tile', A: 'tile', G: 'concrete' }[ch] || 'wood', sp > 4);
+      }
+    }
+  }
+  camera.position.set(me.x, (down ? 0.4 : 1.6) + Math.sin(bob) * 0.04, me.z);
+  camera.rotation.set(down ? 0.3 : me.pitch, me.yaw, down ? 0.5 : 0);
+  if (cine) { // intro cutscene camera
+    const t = Math.min(1, (now - cine.t0) / cine.dur), e = t * t * (3 - 2 * t), [a, b, look] = cine.shot;
+    camera.position.set(lerp(a[0], b[0], e), lerp(a[1], b[1], e), lerp(a[2], b[2], e));
+    camera.lookAt(...look);
+  }
+
+  // Other players.
+  for (const p of snap.players) {
+    if (p.id === myId) continue;
+    let o = others.get(p.id);
+    if (!o) { o = { mesh: playerMesh(snap.players.indexOf(p), p.name, p.look), x: p.x, z: p.z }; scene.add(o.mesh); others.set(p.id, o); }
+    o.x += (p.x - o.x) * Math.min(1, dt * 12); o.z += (p.z - o.z) * Math.min(1, dt * 12);
+    o.mesh.position.set(o.x, 0, o.z); o.mesh.rotation.set(p.down ? Math.PI / 2 : 0, p.ry, 0);
+    o.mesh.visible = !introOn; // the intro has its own goofing-off copies
+    if (p.down) o.mesh.position.y = 0.3;
+    const pan = voices.get(p.id);
+    if (pan) { pan.positionX.value = o.x; pan.positionY.value = 1.6; pan.positionZ.value = o.z; }
+  }
+  for (const [id, o] of others) if (!snap.players.some((p) => p.id === id)) { o.mesh.removeFromParent(); others.delete(id); }
+  const L = V.ctx.listener;
+  if (L.positionX) {
+    L.positionX.value = me.x; L.positionY.value = 1.6; L.positionZ.value = me.z;
+    L.forwardX.value = -Math.sin(me.yaw); L.forwardY.value = 0; L.forwardZ.value = -Math.cos(me.yaw);
+  }
+
+  // Items.
+  held = null;
+  for (const it of snap.items) {
+    const m = itemMeshes.get(it.id);
+    m.visible = !it.inBook;
+    if (it.holder === myId) {
+      held = cfg.items[it.id];
+      if (m.parent !== camera) { camera.add(m); m.position.set(0.32, -0.38, -0.6); m.rotation.set(0.3, -0.4, 0); }
+    } else {
+      if (m.parent !== scene) { scene.add(m); m.rotation.set(0, 0, 0); }
+      const h = it.holder && snap.players.find((p) => p.id === it.holder);
+      if (h) m.position.set(h.x - Math.sin(h.ry) * 0.45, 0.9, h.z - Math.cos(h.ry) * 0.45);
+      else m.position.set(it.x, it.spot !== null ? 0.05 : 0, it.z);
+    }
+  }
+
+  // Ghost.
+  animateIntroCrew(now / 1000);
+  const g = snap.ghost;
+  ghost.visible = !!g.vis && !introOn;
+  if (cine?.peek) { // he peeks out of the bedroom doorway at the end of Dale's call
+    ghost.visible = true;
+    ghost.position.set(36.25, 0.1 + Math.sin(now / 400) * 0.08, 11.6);
+    ghost.rotation.y = Math.atan2(camera.position.x - 36.25, camera.position.z - 11.6);
+  } else if (ghost.visible) {
+    ghost.position.x += (g.x - ghost.position.x) * Math.min(1, dt * 8);
+    ghost.position.z += (g.z - ghost.position.z) * Math.min(1, dt * 8);
+    if (Math.hypot(g.x - ghost.position.x, g.z - ghost.position.z) > 3) ghost.position.set(g.x, 0, g.z);
+    ghost.position.y = 0.1 + Math.sin(now / 400) * 0.08;
+    ghost.rotation.y = Math.atan2(me.x - ghost.position.x, me.z - ghost.position.z);
+  }
+  const gd = Math.hypot(g.x - me.x, g.z - me.z);
+  V.setDrone((g.mode === 'hunt' || g.mode === 'chase') && !ended ? Math.max(0, 1 - gd / 14) : 0);
+  // Heartbeat when he's visible and close.
+  if (g.vis && !ended && gd < 9 && now / 1000 > nextBeat) { nextBeat = now / 1000 + 0.35 + gd * 0.09; V.sfx.heartbeat(1 - gd / 10); }
+
+  // The buyers pull up two minutes early-ish: headlights sweep through the house.
+  const left = ROUND_TIME - snap.t;
+  if (left < 120 && !headlightsDone) { headlightsDone = true; headSweep = 0; V.sfx.thud(); log('Headlights outside. A car door slams.'); }
+  if (headSweep >= 0) {
+    headSweep += dt / 6;
+    headlights.intensity = headSweep < 1 ? 30 * Math.sin(headSweep * Math.PI) : 0;
+    headlights.position.set(-5 + headSweep * 55, 1.2, 40); headlights.target.position.set(10 + headSweep * 25, 1, 20);
+    if (headSweep >= 1) headSweep = -1;
+  }
+
+  // Flashlight flicker grows with his anger.
+  const lvl = Math.min(4, Math.floor(snap.anger / 25));
+  V.setAmbience(lvl, !ended);
+  nextCreak -= dt;
+  if (nextCreak <= 0) { nextCreak = (8 + Math.random() * 14) / (1 + lvl * 0.6); V.sfx.creak(); }
+  const heldId = held ? cfg.items.indexOf(held) : null;
+  if (heldId !== lastHeld) { if (heldId !== null) V.sfx.pickup(); else V.sfx.thud(); lastHeld = heldId; }
+  if (flicker <= 0 && Math.random() < dt * [0, 0.08, 0.2, 0.5, 0.9][lvl]) flicker = 0.1 + Math.random() * 0.35;
+  flicker -= dt;
+  blackout -= dt;
+  torch.intensity = blackout > 0 ? 0 : flicker > 0 ? (Math.random() < 0.5 ? 0 : 3) : 14;
+  lamp.intensity = blackout > 0 ? 0 : flicker > 0 ? 1 : 6;
+
+  updateHud(lvl, loud, down);
+  minimap.draw(me, snap, cfg, myId);
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+window.__psh = { me, get game() { return game; }, get snap() { return snap; }, shot: (k) => (cine = k && { shot: SHOTS[k], t0: 0, dur: 1, peek: k === 'peek' }), crew: buildIntroCrew, intro: (on) => (introOn = on) }; // console debugging; shot('peek') freezes a cutscene shot
+
+function updateHud(lvl, loud, down) {
+  $('lvl').textContent = LEVELS[lvl];
+  $('anger').querySelector('.bar i').style.width = snap.anger + '%';
+  // In-world clock: the round starts at 8:50 PM, buyers at 9:00.
+  const mins = Math.min(10, snap.t / 60);
+  const m = 50 + Math.floor(mins);
+  $('timer').textContent = `${m >= 60 ? '9:00' : '8:' + m} PM · buyers at 9:00`;
+  const lv = V.recentLevel(700);
+  $('volWord').textContent = V.micStream ? `mic: ${lv ? V.volClass(lv) : 'quiet'}` : 'mic off: press Enter to type';
+
+  const nearBook = Math.hypot(me.x - BOOK.x, me.z - BOOK.z) < 2.6;
+  if (nearBook && !wasNearBook && !introOn) V.sfx.page();
+  wasNearBook = nearBook;
+  $('book').classList.toggle('hide', !nearBook || ended);
+  if (nearBook) { const h = bookHtml(); if ($('book').dataset.h !== h) { $('book').innerHTML = h; $('book').dataset.h = h; } }
+
+  const em = snap.emergency;
+  $('emerg').classList.toggle('hide', !em && !snap.held);
+  if (em) $('emerg').textContent = `EVERYONE SHOUT: "${em.line}" (${em.left}s)`;
+  else if (snap.held) $('emerg').textContent = `He's in the circle. Say: "${snap.evict}" (${snap.held}s)`;
+
+  let prompt = '';
+  if (!down && !ended) {
+    const downed = snap.players.find((p) => p.down && p.id !== myId && Math.hypot(p.x - me.x, p.z - me.z) < 1.6);
+    if (downed && !held) prompt = `E: wake up ${downed.name}`;
+    else if (held) {
+      const spot = SPOTS.findIndex((s) => Math.hypot(s.x - me.x, s.z - me.z) < 1.4);
+      if (held.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
+      else if (held.kind === 'offering' && spot >= 0) prompt = `E: place on the ${SPOTS[spot].name}`;
+      else prompt = 'E: drop';
+    } else {
+      const it = snap.items.find((i) => !i.holder && !i.inBook && i.spot === null && Math.hypot(i.x - me.x, i.z - me.z) < 1.6);
+      if (it) prompt = `E: pick up ${cfg.items[it.id].kind === 'deed' ? 'torn deed' : cfg.items[it.id].label}`;
+      else if (!nearBook && Math.hypot(me.x - CIRCLE.x, me.z - CIRCLE.z) < CIRCLE.r + 3) prompt = 'Stand by the book to read it.';
+    }
+  }
+  $('prompt').textContent = prompt;
+  $('held').textContent = held ? (held.kind === 'deed' ? `Torn deed. It reads: "${held.label}"` : `Holding: ${held.label}`) : '';
+}

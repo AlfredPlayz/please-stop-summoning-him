@@ -1,0 +1,278 @@
+// Mic level, speech recognition, text-to-speech and synthesized sound effects.
+export const ctx = new (window.AudioContext || window.webkitAudioContext)();
+export let micStream = null;
+let analyser = null;
+const buf = new Float32Array(1024);
+
+// Loudness calibration: "normal" is the peak level measured while talking normally.
+export const cal = { normal: 0.08 };
+const recent = []; // [time, rms] for the last few seconds
+
+export async function startMic() {
+  // No auto gain: it would flatten whispers and shouts to the same level.
+  micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false } });
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(micStream).connect(analyser);
+  return micStream;
+}
+
+export function level() {
+  if (!analyser) return 0;
+  analyser.getFloatTimeDomainData(buf);
+  let s = 0;
+  for (const v of buf) s += v * v;
+  const rms = Math.sqrt(s / buf.length);
+  const now = performance.now();
+  recent.push([now, rms]);
+  while (recent.length && recent[0][0] < now - 4000) recent.shift();
+  return rms;
+}
+// Typical speaking level: the 75th percentile of frames above the noise gate.
+// (The single loudest frame is a spike, a 'p' or a desk bump, and made normal talk read as a whisper.)
+const GATE = 0.006;
+export function speechLevel(values) {
+  const v = values.filter((x) => x > GATE).sort((a, b) => a - b);
+  return v.length < 5 ? 0 : v[Math.floor(v.length * 0.75)];
+}
+// How loud the sentence just recognized was (recognition reports a second or two late).
+export const recentLevel = (ms = 4000) => speechLevel(recent.filter((r) => r[0] > performance.now() - ms).map((r) => r[1]));
+export const volClass = (rms) => (rms < cal.normal * 0.45 ? 'whisper' : rms > cal.normal * 1.9 ? 'shout' : 'normal');
+
+export async function calibrate(seconds = 3) {
+  const end = performance.now() + seconds * 1000, vals = [];
+  while (performance.now() < end) { vals.push(level()); await new Promise((r) => setTimeout(r, 20)); }
+  const lv = speechLevel(vals);
+  if (lv > 0.01) cal.normal = lv;
+  return lv;
+}
+
+// Speech recognition (Chrome, Edge, Safari). Calls onText(text) for each finished sentence.
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+export const canRecognize = !!SR;
+let rec = null, wanted = false;
+export function startRecognition(onText, onState) {
+  if (!SR) return false;
+  rec = new SR();
+  rec.lang = 'en-US';
+  rec.continuous = true;
+  rec.interimResults = false;
+  rec.onresult = (e) => {
+    for (let i = e.resultIndex; i < e.results.length; i++)
+      if (e.results[i].isFinal) onText(e.results[i][0].transcript.trim());
+  };
+  rec.onerror = (e) => onState?.(e.error);
+  rec.onend = () => { if (wanted) setTimeout(() => { try { rec.start(); } catch {} }, 200); }; // Chrome stops after silence
+  wanted = true;
+  rec.start();
+  onState?.('listening');
+  return true;
+}
+export function stopRecognition() { wanted = false; try { rec?.stop(); } catch {} }
+
+// Text-to-speech: the ghost (slow, low) and the realtor (fast, chipper).
+// While the game itself is talking, ignore what the mic hears (no headphones = it hears itself).
+export let ttsUntil = 0;
+// Player volume settings (0..1), set from the settings menu.
+export const vol = { master: 1, music: 1, voices: 1, team: 1 };
+export function setVolumes(v) {
+  Object.assign(vol, v);
+  out.gain.setTargetAtTime(0.6 * vol.master, ctx.currentTime, 0.05);
+  team.gain.setTargetAtTime(vol.master * vol.team, ctx.currentTime, 0.05);
+  music?.bus.gain.setTargetAtTime(0.16 * vol.music, ctx.currentTime, 0.05);
+}
+export function speak(text, who, onEnd) {
+  if (!window.speechSynthesis) return;
+  ttsUntil = performance.now() + 30000;
+  const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '')); // emoji stay in subtitles only
+  if (who === 'ghost') { u.pitch = 0.2; u.rate = 0.85; u.volume = vol.master * vol.voices; }
+  else { u.pitch = 1.5; u.rate = 1.15; u.volume = 0.9 * vol.master * vol.voices; }
+  u.onend = u.onerror = () => { ttsUntil = performance.now() + 800; onEnd?.(); };
+  speechSynthesis.speak(u);
+}
+
+// --- sound effects ---
+const out = ctx.createGain(); out.gain.value = 0.6; out.connect(ctx.destination);
+export const team = ctx.createGain(); team.connect(ctx.destination); // teammates' voice chat
+function noise(sec) {
+  const b = ctx.createBuffer(1, ctx.sampleRate * sec, ctx.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  const s = ctx.createBufferSource(); s.buffer = b; return s;
+}
+function env(node, t0, a, peak, dur) {
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(peak, t0 + a);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  node.connect(g); return g;
+}
+export const sfx = {
+  knock(gain = 1) {
+    for (let i = 0; i < 3; i++) {
+      const t = ctx.currentTime + i * 0.22, n = noise(0.2), f = ctx.createBiquadFilter();
+      f.type = 'lowpass'; f.frequency.value = 220; n.connect(f);
+      env(f, t, 0.005, 1.6 * gain, 0.18).connect(out); n.start(t);
+    }
+  },
+  chime() {
+    [660, 990].forEach((hz, i) => {
+      const o = ctx.createOscillator(), t = ctx.currentTime + i * 0.12;
+      o.type = 'triangle'; o.frequency.value = hz;
+      env(o, t, 0.01, 0.25, 0.9).connect(out); o.start(t); o.stop(t + 1);
+    });
+  },
+  summon() {
+    const n = noise(2.5), f = ctx.createBiquadFilter(), t = ctx.currentTime;
+    f.type = 'bandpass'; f.Q.value = 4;
+    f.frequency.setValueAtTime(1800, t); f.frequency.exponentialRampToValueAtTime(120, t + 2.4);
+    n.connect(f); env(f, t, 0.05, 1.4, 2.4).connect(out); n.start(t);
+    const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(55, t);
+    o.frequency.linearRampToValueAtTime(41, t + 2.4);
+    env(o, t, 0.3, 0.25, 2.5).connect(out); o.start(t); o.stop(t + 2.6);
+  },
+  flash() {
+    const n = noise(0.08), t = ctx.currentTime;
+    env(n, t, 0.001, 0.5, 0.07).connect(out); n.start(t);
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(3000, t); o.frequency.exponentialRampToValueAtTime(8000, t + 0.6);
+    env(o, t + 0.05, 0.05, 0.03, 0.7).connect(out); o.start(t); o.stop(t + 0.8);
+  },
+  doorbell() {
+    [784, 622].forEach((hz, i) => {
+      const o = ctx.createOscillator(), t = ctx.currentTime + i * 0.55;
+      o.type = 'sine'; o.frequency.value = hz;
+      env(o, t, 0.01, 0.5, 1.4).connect(out); o.start(t); o.stop(t + 1.5);
+    });
+  },
+  // Footsteps: a short filtered tap, different per floor.
+  step(surface, run) {
+    const f = { carpet: [260, 0.25], tile: [2200, 0.35], wood: [700, 0.4], concrete: [1300, 0.3] }[surface] || [700, 0.35];
+    const n = noise(0.08), bp = ctx.createBiquadFilter(), t = ctx.currentTime;
+    bp.type = 'bandpass'; bp.frequency.value = f[0] * (0.9 + Math.random() * 0.2); bp.Q.value = 1.2;
+    n.connect(bp); env(bp, t, 0.002, f[1] * (run ? 1.4 : 1), 0.07).connect(out); n.start(t);
+  },
+  creak() {
+    const o = ctx.createOscillator(), bp = ctx.createBiquadFilter(), t = ctx.currentTime, d = 0.6 + Math.random() * 0.9;
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(70 + Math.random() * 40, t);
+    for (let i = 1; i < 8; i++) o.frequency.linearRampToValueAtTime(60 + Math.random() * 90, t + (d * i) / 8);
+    bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 9;
+    o.connect(bp); env(bp, t, 0.1, 0.35, d).connect(out); o.start(t); o.stop(t + d + 0.1);
+  },
+  heartbeat(gain = 1) {
+    [0, 0.18].forEach((dt, i) => {
+      const o = ctx.createOscillator(), t = ctx.currentTime + dt;
+      o.frequency.setValueAtTime(70, t); o.frequency.exponentialRampToValueAtTime(35, t + 0.15);
+      env(o, t, 0.005, (i ? 0.6 : 0.9) * gain, 0.18).connect(out); o.start(t); o.stop(t + 0.2);
+    });
+  },
+  pickup() {
+    const n = noise(0.15), hp = ctx.createBiquadFilter(), t = ctx.currentTime;
+    hp.type = 'highpass'; hp.frequency.value = 2500; n.connect(hp); env(hp, t, 0.01, 0.35, 0.14).connect(out); n.start(t);
+  },
+  page() {
+    const n = noise(0.35), bp = ctx.createBiquadFilter(), t = ctx.currentTime;
+    bp.type = 'bandpass'; bp.Q.value = 0.8; bp.frequency.setValueAtTime(1200, t); bp.frequency.exponentialRampToValueAtTime(4000, t + 0.3);
+    n.connect(bp); env(bp, t, 0.04, 0.3, 0.32).connect(out); n.start(t);
+  },
+  click() {
+    const o = ctx.createOscillator(), t = ctx.currentTime;
+    o.type = 'square'; o.frequency.setValueAtTime(880, t); o.frequency.exponentialRampToValueAtTime(440, t + 0.06);
+    env(o, t, 0.002, 0.12, 0.08).connect(out); o.start(t); o.stop(t + 0.1);
+  },
+  boing() { // menu hover: cheap cartoon spring
+    const o = ctx.createOscillator(), t = ctx.currentTime;
+    o.type = 'triangle'; o.frequency.setValueAtTime(300, t); o.frequency.exponentialRampToValueAtTime(700, t + 0.08); o.frequency.exponentialRampToValueAtTime(400, t + 0.18);
+    env(o, t, 0.005, 0.08, 0.2).connect(out); o.start(t); o.stop(t + 0.22);
+  },
+  pickupPhone() {
+    const n = noise(0.05), t = ctx.currentTime;
+    env(n, t, 0.001, 0.4, 0.04).connect(out); n.start(t);
+    const o = ctx.createOscillator(); o.frequency.value = 350; env(o, t + 0.08, 0.01, 0.04, 0.3).connect(out); o.start(t); o.stop(t + 0.4);
+  },
+  sting() { // big scare
+    const t = ctx.currentTime;
+    [311, 330, 349, 370].forEach((hz) => {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz;
+      const g = env(o, t, 0.01, 0.12, 1.6); g.connect(out); o.start(t); o.stop(t + 1.7);
+    });
+    sfx.knock(1.2);
+  },
+  thud() {
+    const o = ctx.createOscillator(), t = ctx.currentTime;
+    o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.3);
+    env(o, t, 0.005, 1, 0.35).connect(out); o.start(t); o.stop(t + 0.4);
+  },
+};
+
+// Hunt drone: a low growl whose volume follows how close the ghost is.
+let drone = null;
+export function setDrone(v) {
+  if (!drone) {
+    const o = ctx.createOscillator(), lfo = ctx.createOscillator(), lg = ctx.createGain(), g = ctx.createGain(), f = ctx.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.value = 46; f.type = 'lowpass'; f.frequency.value = 300;
+    lfo.frequency.value = 5; lg.gain.value = 6; lfo.connect(lg); lg.connect(o.frequency);
+    g.gain.value = 0; o.connect(f); f.connect(g); g.connect(out); o.start(); lfo.start();
+    drone = g;
+  }
+  drone.gain.setTargetAtTime(v * 0.5, ctx.currentTime, 0.2);
+}
+
+// Old-house ambience: rumbling air, a fridge hum, and a sour note that rises with his anger.
+let amb = null;
+export function startAmbience() {
+  if (amb) return;
+  const b = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate), d = b.getChannelData(0);
+  let last = 0;
+  for (let i = 0; i < d.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; d[i] = last * 3.5; } // brown noise
+  const air = ctx.createBufferSource(); air.buffer = b; air.loop = true;
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 400;
+  const ag = ctx.createGain(); ag.gain.value = 0.35;
+  air.connect(lp).connect(ag).connect(out); air.start();
+  const hum = ctx.createOscillator(); hum.frequency.value = 120; const hg = ctx.createGain(); hg.gain.value = 0.012;
+  hum.connect(hg).connect(out); hum.start();
+  const sour = ctx.createOscillator(), sour2 = ctx.createOscillator(), sg = ctx.createGain();
+  sour.type = sour2.type = 'triangle'; sour.frequency.value = 98; sour2.frequency.value = 104;
+  sg.gain.value = 0; sour.connect(sg); sour2.connect(sg); sg.connect(out); sour.start(); sour2.start();
+  amb = { ag, sg };
+}
+export function setAmbience(level, on = true) {
+  if (!amb) return;
+  amb.ag.gain.setTargetAtTime(on ? 0.35 + level * 0.1 : 0, ctx.currentTime, 0.5);
+  amb.sg.gain.setTargetAtTime(on ? [0, 0.01, 0.025, 0.04, 0.06][level] : 0, ctx.currentTime, 0.8);
+}
+
+// Menu music: an original cheesy-spooky kazoo tune (sawtooth + vibrato through a nasal band-pass).
+let music = null;
+export function startMenuMusic() {
+  if (music) return;
+  const bus = ctx.createGain(); bus.gain.value = 0.16 * vol.music; bus.connect(out);
+  const kazoo = ctx.createBiquadFilter(); kazoo.type = 'bandpass'; kazoo.frequency.value = 1100; kazoo.Q.value = 2.5; kazoo.connect(bus);
+  const N = (n) => 440 * 2 ** ((n - 69) / 12);
+  // D minor-ish: dun dun DUN, a goofy chromatic slide, and a "ta-da" that misses.
+  const melody = [62, 65, 69, 68, 69, 65, 62, null, 61, 64, 67, 66, 67, 64, 61, null,
+                  62, 65, 69, 72, 71, 70, 69, 65, 67, 64, 61, 62, null, 74, 73, null];
+  const bass = [38, null, 45, null, 38, null, 45, null, 37, null, 45, null, 37, null, 45, null];
+  const beat = 60 / 150 / 2;
+  let i = 0, on = true;
+  const tick = () => {
+    if (!on) return;
+    const t = ctx.currentTime + 0.05, m = melody[i % melody.length], bn = bass[i % bass.length];
+    if (m) {
+      const o = ctx.createOscillator(), vib = ctx.createOscillator(), vg = ctx.createGain();
+      o.type = 'sawtooth'; o.frequency.value = N(m); vib.frequency.value = 6; vg.gain.value = 6;
+      vib.connect(vg).connect(o.frequency);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.9, t + 0.02); g.gain.setTargetAtTime(0, t + beat * 0.8, 0.03);
+      o.connect(g).connect(kazoo); o.start(t); vib.start(t); o.stop(t + beat + 0.2); vib.stop(t + beat + 0.2);
+    }
+    if (bn) {
+      const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = N(bn);
+      const g = ctx.createGain(); g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + beat * 1.6);
+      o.connect(g).connect(bus); o.start(t); o.stop(t + beat * 1.7);
+    }
+    i++;
+    music.timer = setTimeout(tick, beat * 1000);
+  };
+  music = { bus, stop() { on = false; clearTimeout(music.timer); bus.gain.setTargetAtTime(0, ctx.currentTime, 0.2); music = null; } };
+  tick();
+}
+export const stopMenuMusic = () => music?.stop();
