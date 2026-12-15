@@ -12,6 +12,13 @@ game's name, characters, art or levels.
 - Speech recognition needs Chrome, Edge or Safari. Firefox players press Enter and type their lines.
 - Play with headphones; otherwise teammates' voices leak into your mic and speech recognition.
 
+## Online
+- Live at https://alfredplayz.github.io/please-stop-summoning-him/ (GitHub Pages, public repo
+  AlfredPlayz/please-stop-summoning-him, branch main, root). `git push` updates it in about a minute.
+- Commits use the GitHub noreply email (set in this repo's git config), not the personal one.
+- Matchmaking uses the free public PeerJS server; no TURN relay yet (user: "not yet"). Add one if a
+  friend on strict Wi-Fi can't join.
+
 ## Files
 - `index.html`: UI overlays (lobby, HUD, book panel, payout screen) and the import map.
 - `src/main.js`: render loop, input, HUD, applies the host's state.
