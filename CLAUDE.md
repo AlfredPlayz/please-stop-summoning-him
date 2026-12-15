@@ -108,6 +108,8 @@ game's name, characters, art or levels.
 - Waiver words seed the crew word pool from the start (known adjectives fill adjective slots, the rest
   noun slots), may become half his surname, and fuel persona `waiver` roasts ({word}) in ~40% of chase
   taunts. Dale's intro reads one player's word out. The "I will not say his name" box re-checks itself.
+- Words are saved in localStorage and pre-filled next time; Enter signs, 🎲 fills random list words
+  (user found re-thinking words every time annoying).
 - **Sound**: brown-noise air + fridge hum ambience, a sour two-tone that rises with anger, footsteps by
   floor (carpet/tile/wood/concrete), random creaks (more when angry), heartbeat when he's near and
   visible, pickup/drop, page flip at the book, menu boing/click, phone pickup, a scare sting on the

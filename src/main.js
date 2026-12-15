@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { buildHouse, itemMesh, ghostMesh, playerMesh } from './house.js';
 import { BOOK, CIRCLE, SPOTS, SPAWN, blocked, tileAt, LOOKS, cleanLook } from './layout.js';
 import { Game, LEVELS, ROUND_TIME } from './game.js';
-import { cap, nameHint, cleanWord } from './words.js';
+import { cap, nameHint, cleanWord, NOUN, ADJ } from './words.js';
+const pick = (a) => a[(Math.random() * a.length) | 0];
 import { isOffensive } from '../lib/wordfilter.js';
 import * as V from './voice.js';
 import * as Net from './net.js';
@@ -150,9 +151,14 @@ let myForm = null;
 function askWaiver() {
   if (myForm) return Promise.resolve(myForm);
   $('wSig').textContent = myName;
+  // Last time's words come back pre-filled, so signing again is one Enter press.
+  const saved = (() => { try { return JSON.parse(localStorage.psh_words) || []; } catch { return []; } })();
+  ['w1', 'w2', 'w3', 'w4'].forEach((id, i) => ($(id).value = saved[i] || ''));
   $('waiver').classList.remove('hide');
-  $('w1').focus();
+  (saved.length ? $('wGo') : $('w1')).focus();
   return new Promise((done) => {
+    $('wDice').onclick = () => ['w1', 'w2', 'w3', 'w4'].forEach((id, i) => ($(id).value = pick(i === 3 ? ADJ : NOUN)));
+    $('waiver').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); $('wGo').click(); } };
     $('wNoName').onchange = () => { if (!$('wNoName').checked) { $('wNoName').checked = true; $('wErr').textContent = 'Dale re-checked that box for you.'; } };
     $('wGo').onclick = () => {
       const words = [];
@@ -167,6 +173,7 @@ function askWaiver() {
         words.push(w);
       }
       const form = { words };
+      localStorage.psh_words = JSON.stringify(words);
       V.sfx.click();
       $('waiver').classList.add('hide');
       myForm = form; done(form);
