@@ -15,6 +15,10 @@ game's name, characters, art or levels.
 ## Online
 - Live at https://alfredplayz.github.io/please-stop-summoning-him/ (GitHub Pages, public repo
   AlfredPlayz/please-stop-summoning-him, branch main, root). `git push` updates it in about a minute.
+- **Before every push, bump the `?v=` stamps in index.html** (all of them, same value):
+  `sed -i '' -E "s/\?v=[0-9]+/?v=$(date +%s)/g" index.html`. Pages lets browsers cache files for
+  10 min; without new stamps a player can get new HTML with old JS (that broke the 🎲 button once).
+  Every module in src/ (and lib/wordfilter.js) needs an entry in the import map for this to work.
 - Commits use the GitHub noreply email (set in this repo's git config), not the personal one.
 - Matchmaking uses the free public PeerJS server; no TURN relay yet (user: "not yet"). Add one if a
   friend on strict Wi-Fi can't join.
@@ -126,6 +130,10 @@ game's name, characters, art or levels.
 - **Intro crew**: every player's model goofs off by the front door during Dale's call (spin, hop,
   faceplant, dance, bonking into the door, staring into a corner), one bit each. Solo gets a
   "just you, huh?" line. `__psh.crew([...])` + `__psh.intro(true)` + `__psh.shot('crew')` to check.
+- **Title** is drawn on a 200×78 canvas and scaled up pixelated (hard pixels, 4 banded reds with
+  Bayer dither, hard shadow, growing pixel drips) so it matches the PS1 render. User liked the
+  wobble but said the smooth Impact text didn't fit. A hidden h1 keeps it readable for screen readers.
+- Solo/host/join lock after one is picked (double-clicking host used to open extra rooms).
 - **Intro cutscene**: letterbox, Dale's pixel caller ID with call timer, one camera shot per line
   (door, OPEN HOUSE sign, hallway, book + the last crew's one shoe, kitchen, front door, ghost
   peeking from the bedroom with a sting). `__psh.shot('peek')` freezes a shot for checking.

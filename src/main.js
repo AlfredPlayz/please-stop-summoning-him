@@ -56,9 +56,50 @@ const voices = new Map(); // id -> PannerNode
 let held = null;
 
 // ---------- goofy menu dressing ----------
-// Each letter wobbles on its own; words stay together so lines only break between words.
-let li = 0;
-$('title').innerHTML = $('title').textContent.split(' ').map((w) => `<span class="word">${[...w].map((ch) => `<span style="animation-delay:${(li++ * 0.09).toFixed(2)}s">${ch}</span>`).join('')}</span>`).join(' ');
+// Title: drawn at low resolution and scaled up pixelated, like the game's 1/3-res PS1 render.
+// Each letter wobbles on its own; hard-edged pixels, banded reds, and blood drips that slowly grow.
+const TITLE = ['PLEASE STOP', 'SUMMONING HIM'];
+const tg = $('titleCanvas').getContext('2d', { willReadFrequently: true });
+const REDS = [[255, 70, 40], [214, 30, 26], [160, 16, 20], [104, 8, 14]]; // top to bottom bands
+const drips = Array.from({ length: 11 }, () => ({ x: 0, len: 0, max: 0, v: 0 }));
+const resetDrip = (d) => Object.assign(d, { x: 24 + Math.random() * 152, len: 0, max: 4 + Math.random() * 14, v: 1.5 + Math.random() * 3 });
+drips.forEach((d) => { resetDrip(d); d.len = Math.random() * d.max; });
+let lastTitle = 0;
+function drawTitle(now) {
+  const dt = Math.min(0.1, (now - lastTitle) / 1000); lastTitle = now;
+  tg.clearRect(0, 0, 200, 78);
+  tg.font = '26px Impact, "Arial Black", sans-serif'; tg.textBaseline = 'alphabetic';
+  let k = 0;
+  TITLE.forEach((line, row) => {
+    const w = tg.measureText(line).width + (line.length - 1) * 0.5;
+    let x = 100 - w / 2;
+    for (const ch of line) {
+      const t = now / 1000 * 2.6 - k++ * 0.55, y = 27 + row * 27 + Math.sin(t) * 1.6;
+      tg.save(); tg.translate(x, y); tg.rotate(Math.sin(t * 0.8) * 0.05);
+      tg.fillStyle = '#000'; tg.fillText(ch, 2, 2); // hard drop shadow
+      tg.fillStyle = '#d61e1a'; tg.fillText(ch, 0, 0);
+      tg.restore();
+      x += tg.measureText(ch).width + 0.5;
+    }
+  });
+  for (const d of drips) { // drips run down from the bottom line
+    d.len += d.v * dt;
+    if (d.len > d.max + 6) resetDrip(d);
+    const l = Math.min(d.len, d.max);
+    tg.fillStyle = '#d61e1a'; tg.fillRect(d.x | 0, 52, 1, l | 0); tg.fillRect((d.x | 0) - 1, (52 + l) | 0, 2, 2);
+  }
+  // Snap to hard pixels and a few banded reds (no anti-aliasing, no smooth gradients).
+  const img = tg.getImageData(0, 0, 200, 78), p = img.data;
+  for (let i = 0; i < p.length; i += 4) {
+    if (p[i + 3] < 110) { p[i + 3] = 0; continue; }
+    p[i + 3] = 255;
+    if (p[i] < 60) { p[i] = p[i + 1] = p[i + 2] = 0; continue; } // shadow stays black
+    const px = (i / 4) % 200, yy = ((i / 4) / 200) | 0;
+    const band = Math.floor((yy % 27) / 7.5 + ([0, 2, 3, 1][(px & 1) + (yy & 1) * 2] - 1.5) / 4); // 2x2 Bayer dither, only near band edges
+    [p[i], p[i + 1], p[i + 2]] = REDS[Math.max(0, Math.min(3, band))];
+  }
+  tg.putImageData(img, 0, 0);
+}
 const SPLASHES = ['Now with 40% less ghost!', 'Do NOT say his name!', 'Dale approved! ★★☆☆☆', 'Contains one (1) casserole!', 'Lowest bid guaranteed!',
   'Ghost not included (he lives there)!', 'Literally unplayable! (don\'t say literally)', 'As seen on a bus bench!', 'Now 3D!', 'Smells like a basement!'];
 $('splash').textContent = SPLASHES[(Math.random() * SPLASHES.length) | 0];
@@ -181,14 +222,17 @@ function askWaiver() {
   });
 }
 
-$('soloBtn').onclick = async () => { setName(); mode = 'solo'; myId = 'me'; names[myId] = myName; looks[myId] = myLook; forms[myId] = await askWaiver(); startRound(); };
+// Once you pick solo/host/join, the other choices lock, so double clicks can't open extra rooms.
+function lockLobby(on) { for (const id of ['soloBtn', 'hostBtn', 'joinBtn', 'code']) $(id).disabled = on; }
+$('soloBtn').onclick = async () => { if (mode) return; lockLobby(true); setName(); mode = 'solo'; myId = 'me'; names[myId] = myName; looks[myId] = myLook; forms[myId] = await askWaiver(); startRound(); };
 $('hostBtn').onclick = async () => {
-  setName();
+  if (mode || $('hostBtn').disabled) return;
+  lockLobby(true); setName();
   const code = Math.random().toString(36).slice(2, 6).toUpperCase();
   $('netInfo').textContent = 'Opening room...';
   try {
     net = await Net.host(code, V.micStream, { onMessage: hostOnMessage, onLeave: hostOnLeave, onStream: addVoice });
-  } catch (e) { $('netInfo').textContent = 'Could not open a room: ' + e.message; return; }
+  } catch (e) { $('netInfo').textContent = 'Could not open a room: ' + e.message; lockLobby(false); return; }
   mode = 'host'; myId = net.id; names[myId] = myName; looks[myId] = myLook;
   forms[myId] = await askWaiver();
   $('netInfo').textContent = ''; $('codeShow').textContent = code; $('room').textContent = 'Room ' + code;
@@ -196,13 +240,14 @@ $('hostBtn').onclick = async () => {
   showRoster();
 };
 $('joinBtn').onclick = async () => {
+  if (mode || $('joinBtn').disabled) return;
   setName();
   const code = $('code').value.trim().toUpperCase();
   if (code.length !== 4) { $('netInfo').textContent = 'Room codes are 4 letters.'; return; }
-  $('netInfo').textContent = 'Knocking...';
+  $('netInfo').textContent = 'Knocking...'; lockLobby(true);
   try {
     net = await Net.join(code, V.micStream, { onMessage: clientOnMessage, onLeave: () => log('The host left. The house is quiet now.'), onStream: addVoice });
-  } catch (e) { $('netInfo').textContent = 'Could not join: ' + (e.message || e.type); return; }
+  } catch (e) { $('netInfo').textContent = 'Could not join: ' + (e.message || e.type); lockLobby(false); return; }
   mode = 'client'; myId = net.id;
   net.send({ t: 'hello', name: myName, look: myLook, form: await askWaiver() });
   $('netInfo').textContent = 'In the room. Waiting for the host to start.';
@@ -559,6 +604,7 @@ const lerp = (a, b, t) => a + (b - a) * t;
 
 // Menu background: the camera drifts around the living room while he waits by the book.
 function menuFrame(now) {
+  drawTitle(now);
   if (prev.m) { prev.m.rotation.y = now / 900; prev.r.render(prev.s, prev.cam); }
   const a = now * 0.00007;
   camera.position.set(BOOK.x + Math.cos(a) * 4.6, 1.7, BOOK.z + Math.sin(a) * 4.6);

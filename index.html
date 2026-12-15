@@ -59,11 +59,8 @@
   /* goofy parody main menu */
   #lobby { background: radial-gradient(ellipse at center, rgba(0,0,0,.15) 30%, rgba(0,0,0,.85) 100%); justify-content: space-around; align-items: safe center; align-content: safe center; gap: 24px; flex-wrap: wrap; overflow: auto; padding: 20px 10px; }
   .titleBox { text-align: center; max-width: 560px; position: relative; }
-  .title { font: 900 clamp(38px, 6.5vw, 76px)/0.95 Impact, 'Arial Black', sans-serif; color: #e8201a; text-shadow: 4px 4px 0 #000, 0 0 24px rgba(255,0,0,.4); letter-spacing: 1px; margin: 0; }
-  .title .word { display: inline-block; white-space: nowrap; }
-  .title .word span { display: inline-block; animation: wobble 2.4s ease-in-out infinite; }
-  @keyframes wobble { 0%,100% { transform: translateY(0) rotate(0); } 25% { transform: translateY(-4px) rotate(-3deg); } 75% { transform: translateY(3px) rotate(2deg); } }
-  .drips { height: 26px; margin-top: -6px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #titleCanvas { width: min(560px, 92vw); aspect-ratio: 200 / 78; image-rendering: pixelated; display: block; margin: 0 auto; }
   .tag { font-family: 'Comic Sans MS', 'Comic Neue', cursive; color: #f4ecd0; margin-top: 6px; font-size: 15px; }
   .splash { display: inline-block; margin-top: 18px; color: #ffe030; font: bold 18px 'Comic Sans MS', 'Comic Neue', cursive; text-shadow: 2px 2px 0 #3a2a00; transform: rotate(-14deg); animation: pulse .5s ease-in-out infinite alternate; max-width: 90%; }
   @keyframes pulse { from { transform: rotate(-14deg) scale(1); } to { transform: rotate(-14deg) scale(1.12); } }
@@ -118,7 +115,19 @@
   #end td { padding: 4px 0; border-bottom: 1px dashed #333; }
   #end td:last-child { text-align: right; }
 </style>
-<script type="importmap">{ "imports": { "three": "./lib/three.module.js" } }</script>
+<!-- ?v= stamps make browsers fetch fresh files after each push. Bump them all before pushing. -->
+<script type="importmap">{ "imports": {
+  "three": "./lib/three.module.js",
+  "./src/game.js": "./src/game.js?v=1797349882",
+  "./src/ghostlines.js": "./src/ghostlines.js?v=1797349882",
+  "./src/house.js": "./src/house.js?v=1797349882",
+  "./src/layout.js": "./src/layout.js?v=1797349882",
+  "./src/minimap.js": "./src/minimap.js?v=1797349882",
+  "./src/net.js": "./src/net.js?v=1797349882",
+  "./src/voice.js": "./src/voice.js?v=1797349882",
+  "./src/words.js": "./src/words.js?v=1797349882",
+  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797349882"
+} }</script>
 <script src="lib/peerjs.min.js"></script>
 </head>
 <body>
@@ -126,8 +135,8 @@
 
 <div id="lobby" class="panel">
   <div class="titleBox">
-    <h1 class="title" id="title" aria-label="Please stop summoning him">PLEASE STOP SUMMONING HIM</h1>
-    <svg class="drips" viewBox="0 0 400 26" preserveAspectRatio="none" aria-hidden="true"><path fill="#e8201a" d="M0 0h400v6c-8 0-8 14-14 14s-4-14-12-14-6 20-13 20-5-20-12-20-9 9-15 9-6-9-14-9-5 16-12 16-6-16-14-16-8 6-15 6-6-6-14-6-6 18-13 18-7-18-14-18-8 8-14 8-7-8-15-8-5 12-12 12-7-12-14-12-8 5-14 5-7-5-14-5-6 19-13 19-6-19-14-19-8 7-15 7-6-7-13-7-6 13-13 13-7-13-14-13-7 6-13 6-8-6-15-6-5 17-12 17-6-17-13-17-8 8-14 8-7-8-14-8-6 11-13 11-6-11-13-11-8 4-14 4-7-4-14-4z"/></svg>
+    <h1 class="sr">PLEASE STOP SUMMONING HIM</h1>
+    <canvas id="titleCanvas" width="200" height="78" aria-hidden="true"></canvas>
     <div class="tag">a Dream Key Realty Production&trade; &middot; "the cheapest crew in the tri-county area"</div>
     <div class="badges"><span class="badge">RATED G FOR GHOST</span><span class="badge">LOW POLY! HIGH STAKES!</span><span class="badge">NO REFUNDS</span></div>
     <div class="splash" id="splash"></div>
@@ -249,6 +258,6 @@
   <span id="endWait" class="small"></span>
 </div></div>
 
-<script type="module" src="src/main.js"></script>
+<script type="module" src="src/main.js?v=1797349882"></script>
 </body>
 </html>
