@@ -903,10 +903,7 @@ requestAnimationFrame(frame);
 window.__psh = { me, get game() { return game; }, get snap() { return snap; }, shot: (k) => (cine = k && { shot: SHOTS[k], t0: 0, dur: 1, peek: k === 'peek' }), crew: buildIntroCrew, intro: (on) => (introOn = on) }; // console debugging; shot('peek') freezes a cutscene shot
 
 function updateHud(lvl, loud, down) {
-  const mine = snap.players.find((p) => p.id === myId), san = mine?.sanity ?? 100;
-  $('sanNum').textContent = san + '%';
-  Object.assign($('sanity').querySelector('.bar i').style, { width: san + '%', background: san < 25 ? '#b33' : san < 50 ? '#b93' : '#6a6' });
-  $('insane').style.opacity = ended ? 0 : Math.max(0, (60 - san) / 60).toFixed(2);
+  const mine = snap.players.find((p) => p.id === myId); // sanity is only shown on the van monitor (user decision)
   drawPlayers();
   [0, 1].forEach((i) => {
     const id = mine?.inv[i], it = id != null ? cfg.items[id] : null, el = $('slot' + i);

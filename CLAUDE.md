@@ -157,7 +157,7 @@ game's name, characters, art or levels.
   goofing off in the van. The front door (F) is a normal door now (DOORS id 8, `FRONT_DOOR()`).
 - **Sanity** per player, plus anger (user picked both). Drains in the house (faster alone, without a
   lit flashlight, at higher anger, with the ghost visible nearby), scares take chunks, the van restores
-  it. Sanity 0 → he hunts the lowest-sanity player for 15s (40s cooldown). HUD shows only your own.
+  it. Sanity 0 → he hunts the lowest-sanity player for 15s (40s cooldown). Shown ONLY on the van monitor: no HUD bar, no vignette (user).
 - **The busted monitor** in the van (GHOST-O-METER 3000, refurb): his mood + anger graph, last room he
   pinged, everyone's sanity. Goes to static more as he gets angry; E to smack it. Full-screen close-up
   only after pressing E at it (user: auto pop-up blocked the intro); E again or walking away closes it. The HUD anger bar is gone: you have to go to the van to see it.

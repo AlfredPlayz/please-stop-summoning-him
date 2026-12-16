@@ -23,11 +23,7 @@
   .meter .z1, .meter .z2 { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #e33; }
   /* HUD */
   #hud { position: fixed; inset: 0; pointer-events: none; z-index: 2; text-shadow: 1px 1px 0 #000; }
-  #sanity { position: absolute; top: 12px; left: 12px; }
-  #sanity .bar { width: 200px; height: 10px; border: 1px solid #555; background: #111; }
-  #sanity .bar i { display: block; height: 100%; width: 100%; background: #6a6; transition: width .3s, background .3s; }
-  #sanity b { color: #9c9; }
-  #players { position: absolute; top: 50px; left: 12px; pointer-events: auto; font-size: 13px; }
+  #players { position: absolute; top: 12px; left: 12px; pointer-events: auto; font-size: 13px; }
   #players .pl { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
   #players i { width: 9px; height: 9px; display: inline-block; }
   #players button { padding: 0 6px; font-size: 12px; border-width: 1px; }
@@ -37,7 +33,6 @@
   #hints { position: absolute; left: 12px; bottom: 74px; color: #777; font-size: 11px; }
   #slats { position: fixed; inset: 0; z-index: 2; pointer-events: none; background: repeating-linear-gradient(180deg, #000 0 26px, transparent 26px 40px); }
   #crt { background: #061006; position: fixed; left: 50%; top: 10%; transform: translateX(-50%); width: min(480px, 80vw); aspect-ratio: 4/3; image-rendering: pixelated; border: 14px solid #3a362e; border-radius: 18px; box-shadow: 0 0 0 3px #111, 0 0 40px rgba(80,255,80,.15); z-index: 3; pointer-events: none; }
-  #insane { position: fixed; inset: 0; z-index: 2; pointer-events: none; background: radial-gradient(transparent 35%, rgba(20,0,30,.95)); opacity: 0; transition: opacity 1s; }
   #timer { position: absolute; top: 12px; right: 12px; color: #aaa; }
   #room { position: absolute; top: 30px; right: 12px; color: #777; }
   #mic { position: absolute; left: 12px; bottom: 12px; }
@@ -130,15 +125,15 @@
 <!-- ?v= stamps make browsers fetch fresh files after each push. Bump them all before pushing. -->
 <script type="importmap">{ "imports": {
   "three": "./lib/three.module.js",
-  "./src/game.js": "./src/game.js?v=1797387235",
-  "./src/ghostlines.js": "./src/ghostlines.js?v=1797387235",
-  "./src/house.js": "./src/house.js?v=1797387235",
-  "./src/layout.js": "./src/layout.js?v=1797387235",
-  "./src/minimap.js": "./src/minimap.js?v=1797387235",
-  "./src/net.js": "./src/net.js?v=1797387235",
-  "./src/voice.js": "./src/voice.js?v=1797387235",
-  "./src/words.js": "./src/words.js?v=1797387235",
-  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797387235"
+  "./src/game.js": "./src/game.js?v=1797387361",
+  "./src/ghostlines.js": "./src/ghostlines.js?v=1797387361",
+  "./src/house.js": "./src/house.js?v=1797387361",
+  "./src/layout.js": "./src/layout.js?v=1797387361",
+  "./src/minimap.js": "./src/minimap.js?v=1797387361",
+  "./src/net.js": "./src/net.js?v=1797387361",
+  "./src/voice.js": "./src/voice.js?v=1797387361",
+  "./src/words.js": "./src/words.js?v=1797387361",
+  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797387361"
 } }</script>
 <script src="lib/peerjs.min.js"></script>
 </head>
@@ -224,7 +219,6 @@
 </div></div>
 
 <div id="hud" class="hide">
-  <div id="sanity"><div>SANITY <b id="sanNum">100%</b> <span class="small">(off-brand)</span></div><div class="bar"><i></i></div></div>
   <div id="players" aria-label="Players"></div>
   <div id="slots"><div class="slot" id="slot0"></div><div class="slot" id="slot1"></div></div>
   <div id="hints">[E] use · [G] drop · [1][2]/wheel swap · [V] walkie · [F] photo · [L] free mouse · [Esc] settings</div>
@@ -251,7 +245,6 @@
 </div>
 <div id="flash"></div>
 <div id="slats" class="hide"></div>
-<div id="insane"></div>
 <canvas id="crt" class="hide" width="320" height="240" aria-label="Van monitor"></canvas>
 <div id="down" class="hide">You got got. A teammate can wake you up (E).</div>
 
@@ -276,6 +269,6 @@
   <span id="endWait" class="small"></span>
 </div></div>
 
-<script type="module" src="src/main.js?v=1797387235"></script>
+<script type="module" src="src/main.js?v=1797387361"></script>
 </body>
 </html>
