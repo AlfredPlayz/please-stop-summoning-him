@@ -447,7 +447,12 @@ addEventListener('keydown', (e) => {
   if (!cfg || ended || introOn || settingsOpen()) return;
   keys.add(e.code);
   if (e.code === 'Enter') { openType(); e.preventDefault(); }
-  if (e.code === 'KeyE') { if (tvStatic && nearTV()) { tvStatic = 0; V.sfx.knock(0.8); log('You smacked the monitor. It works now. Somehow.'); } else act({ t: 'use' }); }
+  if (e.code === 'KeyE') {
+    if (crtOpen) crtOpen = false;
+    else if (nearTV() && tvStatic) { tvStatic = 0; V.sfx.knock(0.8); log('You smacked the monitor. It works now. Somehow.'); }
+    else if (nearTV()) { crtOpen = true; drawTV(Math.min(4, Math.floor(snap.anger / 25))); }
+    else act({ t: 'use' });
+  }
   if (e.code === 'KeyG') act({ t: 'drop' });
   if (e.code === 'Digit1' || e.code === 'Digit2') act({ t: 'slot', i: e.code === 'Digit1' ? 0 : 1 });
   if (e.code === 'KeyV' && !e.repeat) setRadio(true);
@@ -580,7 +585,8 @@ function addVoice(id, stream) {
 }
 
 // ---------- the van monitor ("GHOST-O-METER 3000", refurbished) ----------
-const nearTV = () => Math.hypot(me.x - TV.x, me.z - TV.z) < 1.8;
+const nearTV = () => Math.hypot(me.x - TV.x, me.z - TV.z) < 1.3;
+let crtOpen = false; // the full-screen close-up, only after pressing E at the monitor
 const angerHist = [];
 function drawTV(lvl) {
   const g = house.tv.canvas.getContext('2d'), W = 160, H = 120;
@@ -608,7 +614,7 @@ function drawTV(lvl) {
   }
   g.fillStyle = 'rgba(0,0,0,.25)'; for (let y = 0; y < H; y += 2) g.fillRect(0, y, W, 1); // scanlines
   house.tv.tex.needsUpdate = true;
-  if (nearTV()) $('crt').getContext('2d').drawImage(house.tv.canvas, 0, 0, 320, 240);
+  if (crtOpen) $('crt').getContext('2d').drawImage(house.tv.canvas, 0, 0, 320, 240);
 }
 
 // ---------- walkie-talkies: hold V, everyone with a walkie hears you, crackly ----------
@@ -883,7 +889,8 @@ function updateHud(lvl, loud, down) {
     el.classList.toggle('on', mine?.active === i);
     el.textContent = `${i + 1}: ${it ? (it.kind === 'deed' ? `Torn deed "${it.label}"` : it.label) : '(empty)'}`;
   });
-  $('crt').classList.toggle('hide', !nearTV() || ended);
+  if (!nearTV() || ended || introOn) crtOpen = false;
+  $('crt').classList.toggle('hide', !crtOpen);
   // In-world clock: the round starts at 8:50 PM, buyers at 9:00.
   const mins = Math.min(10, snap.t / 60);
   const m = 50 + Math.floor(mins);
@@ -914,7 +921,9 @@ function updateHud(lvl, loud, down) {
     const door = DOORS.map((d) => [d, d2(d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];
     const full = mine.inv.every((id) => id != null);
     if (hid) prompt = 'E: get out · stay quiet in here, he hears you';
+    else if (crtOpen) prompt = 'E: stop staring at the monitor';
     else if (tvStatic && nearTV()) prompt = 'E: smack the monitor';
+    else if (nearTV()) prompt = 'E: look at the monitor';
     else if (downed) prompt = `E: wake up ${downed.name}`;
     else if (held?.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
     else if (held?.kind === 'offering' && spot >= 0) prompt = `Say it: "${offerLine(SPOTS[spot].name, held.label)}"`;

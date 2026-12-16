@@ -159,8 +159,8 @@ game's name, characters, art or levels.
   lit flashlight, at higher anger, with the ghost visible nearby), scares take chunks, the van restores
   it. Sanity 0 → he hunts the lowest-sanity player for 15s (40s cooldown). HUD shows only your own.
 - **The busted monitor** in the van (GHOST-O-METER 3000, refurb): his mood + anger graph, last room he
-  pinged, everyone's sanity. Goes to static more as he gets angry; E to smack it. Readable overlay
-  when you stand at it. The HUD anger bar is gone: you have to go to the van to see it.
+  pinged, everyone's sanity. Goes to static more as he gets angry; E to smack it. Full-screen close-up
+  only after pressing E at it (user: auto pop-up blocked the intro); E again or walking away closes it. The HUD anger bar is gone: you have to go to the van to see it.
 - **Two inventory slots** (1/2 or wheel to switch, G drop). Only the active slot is in your hand.
   The van has 4 flashlights and 4 walkies. The flashlight only lights when it's the active item.
 - **Walkies**: hold V; anyone holding a walkie hears you, band-passed and crunchy, cutting out more at
