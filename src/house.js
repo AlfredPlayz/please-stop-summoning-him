@@ -382,14 +382,15 @@ function buildVan(scene, mat) {
   }
   // The busted monitor: a CRT on a milk crate, facing into the van.
   box(0.7, 0.8, 0.7, lam({ color: 0x2050a0 }), TV.x + 0.05, 0.4, TV.z);
-  box(0.55, 0.45, 0.5, lam({ color: 0x5a5448 }), TV.x + 0.05, 1.03, TV.z);
+  const body = box(0.55, 0.45, 0.5, lam({ color: 0x5a5448 }), TV.x + 0.05, 1.03, TV.z);
   const c = document.createElement('canvas'); c.width = 160; c.height = 120;
   const tex = new THREE.CanvasTexture(c); tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.33), new THREE.MeshBasicMaterial({ map: tex }));
   screen.position.set(TV.x - 0.23, 1.04, TV.z); screen.rotation.y = -Math.PI / 2; scene.add(screen);
   const note = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), lam({ map: labelTex(['HIT SIDE', 'IF FUZZY'], { w: 48, h: 48, bg: '#f4e050', fg: '#222', font: 8 }) }));
-  note.position.set(TV.x - 0.232, 1.2, TV.z + 0.2); note.rotation.y = -Math.PI / 2; scene.add(note);
+  note.position.set(TV.x - 0.232, 1.2, TV.z + 0.2); note.rotation.y = -Math.PI / 2;
+  const crt = new THREE.Group(); crt.add(body, screen, note); scene.add(crt); // one group so a smack can shake it
   // A sad street lamp by the curb.
   box(0.12, 4, 0.12, dark, 19, 2, 40.3);
-  return { canvas: c, tex };
+  return { canvas: c, tex, crt };
 }

@@ -449,7 +449,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Enter') { openType(); e.preventDefault(); }
   if (e.code === 'KeyE') {
     if (crtOpen) crtOpen = false;
-    else if (nearTV() && tvStatic) { tvStatic = 0; V.sfx.knock(0.8); log('You smacked the monitor. It works now. Somehow.'); }
+    else if (nearTV() && tvStatic) smackTV();
     else if (nearTV()) { crtOpen = true; drawTV(Math.min(4, Math.floor(snap.anger / 25))); }
     else act({ t: 'use' });
   }
@@ -586,6 +586,29 @@ function addVoice(id, stream) {
 
 // ---------- the van monitor ("GHOST-O-METER 3000", refurbished) ----------
 const nearTV = () => Math.hypot(me.x - TV.x, me.z - TV.z) < 1.3;
+// Smack: a hand swings in from the right, connects at ~0.12s, the monitor wobbles and comes back.
+const hand = new THREE.Group(), sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.12, 0.3), new THREE.MeshLambertMaterial({ color: 0x6a6a6a }));
+sleeve.position.set(0.02, 0, 0.2);
+hand.add(new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.16), new THREE.MeshLambertMaterial({ color: 0xd9a77a })), sleeve); // palm + sleeve
+hand.scale.setScalar(0.8); hand.visible = false; camera.add(hand);
+let smackT = 0, shakeT = 0;
+function smackTV() {
+  if (smackT > 0) return;
+  smackT = 0.35;
+  setTimeout(() => { V.sfx.smack(); shakeT = 0.5; tvStatic = 0; log('You smacked the monitor. It works now. Somehow.'); }, 120);
+}
+function animateSmack(dt) {
+  if (smackT > 0) {
+    smackT -= dt;
+    const p = 1 - Math.max(0, smackT) / 0.35, swing = Math.sin(Math.min(1, p * 2.8) * Math.PI / 2); // fast in, slow out
+    hand.visible = smackT > 0;
+    hand.position.set(0.5 - swing * 0.5, -0.3 + swing * 0.12, -0.7);
+    hand.rotation.set(0.2, 0.5 - swing * 0.7, -0.9 + swing * 0.6);
+  }
+  const crt = house.tv.crt;
+  if (shakeT > 0) { shakeT -= dt; const k = Math.max(0, shakeT) * 0.06; crt.position.set((Math.random() - 0.5) * k, (Math.random() - 0.5) * k, (Math.random() - 0.5) * k); }
+  else crt.position.set(0, 0, 0);
+}
 let crtOpen = false; // the full-screen close-up, only after pressing E at the monitor
 const angerHist = [];
 function drawTV(lvl) {
@@ -870,6 +893,7 @@ function frame(now) {
   // The van monitor: redraw twice a second; it goes to static more when he's angry (E on it to smack it).
   if (now > tvT) { tvT = now + 500; if (!tvStatic && Math.random() < 0.02 + lvl * 0.03) tvStatic = 1; drawTV(lvl); }
   radioTick(mine, lvl);
+  animateSmack(dt);
 
   updateHud(lvl, loud, down);
   minimap.draw(me, snap, cfg, myId);

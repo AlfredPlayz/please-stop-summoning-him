@@ -108,6 +108,21 @@ function env(node, t0, a, peak, dur) {
   node.connect(g); return g;
 }
 export const sfx = {
+  smack() { // open palm on a CRT: slap, plastic thunk, a rattle, then the tube buzzes back to life
+    const t = ctx.currentTime;
+    const slap = noise(0.1), hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 1400;
+    slap.connect(hp); env(hp, t, 0.002, 2.2, 0.08).connect(out); slap.start(t);
+    const thunk = noise(0.25), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
+    thunk.connect(lp); env(lp, t, 0.004, 2.5, 0.22).connect(out); thunk.start(t);
+    for (let i = 1; i < 4; i++) { // loose parts rattling inside
+      const r = noise(0.04), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2500 + i * 700;
+      r.connect(bp); env(bp, t + i * 0.05, 0.002, 0.6 / i, 0.04).connect(out); r.start(t + i * 0.05);
+    }
+    const buzz = ctx.createOscillator(); buzz.type = 'sawtooth'; buzz.frequency.setValueAtTime(90, t + 0.15); buzz.frequency.linearRampToValueAtTime(60, t + 0.5);
+    env(buzz, t + 0.15, 0.01, 0.12, 0.5).connect(out); buzz.start(t + 0.15); buzz.stop(t + 0.55);
+    const whine = ctx.createOscillator(); whine.frequency.value = 7800; // the tube warming up
+    env(whine, t + 0.3, 0.05, 0.03, 0.9).connect(out); whine.start(t + 0.3); whine.stop(t + 0.95);
+  },
   knock(gain = 1) {
     for (let i = 0; i < 3; i++) {
       const t = ctx.currentTime + i * 0.22, n = noise(0.2), f = ctx.createBiquadFilter();
