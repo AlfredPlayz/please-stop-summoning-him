@@ -43,6 +43,12 @@
   #held { position: absolute; bottom: 54px; left: 50%; transform: translateX(-50%); color: #cba; }
   #cross { position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px; background: rgba(255,255,255,.5); }
   #log { position: absolute; right: 12px; top: 52px; width: 320px; text-align: right; }
+  #chat { position: absolute; right: 12px; top: 40%; width: 250px; font-size: 12px; background: rgba(0,0,0,.55); padding: 6px 8px; border-left: 3px solid #c22; }
+  #chat .live { color: #f55; font-weight: bold; margin-bottom: 4px; }
+  #chat b { color: #8cf; font-weight: normal; }
+  #shop { margin-top: 12px; border-top: 2px dashed #555; padding-top: 8px; }
+  #shop button { display: block; width: 100%; text-align: left; margin: 4px 0; font-size: 13px; }
+  #shop button[disabled] { opacity: .45; }
   #log div { margin-bottom: 4px; opacity: 1; transition: opacity 1s; }
   #toast { position: absolute; top: 30%; left: 50%; transform: translateX(-50%); font-size: 22px; color: #fff; text-align: center; }
   #emerg { position: absolute; top: 46px; left: 50%; transform: translateX(-50%); font-size: 22px; color: #f44; text-align: center; background: rgba(40,0,0,.7); padding: 8px 16px; }
@@ -104,7 +110,7 @@
   #waiver .fine { font-size: 10px; color: #8a7a60; margin-top: 10px; }
   #map { position: absolute; right: 12px; bottom: 12px; width: 170px; height: 170px; border: 3px solid #2a1838; border-radius: 4px; background: #000; image-rendering: pixelated; }
   #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 3; }
-  #down { position: fixed; inset: 0; background: radial-gradient(transparent 20%, rgba(90,0,0,.85)); z-index: 3; pointer-events: none; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fcc; }
+  #down { position: fixed; inset: 0; background: radial-gradient(transparent 45%, rgba(60,90,140,.55)); text-align: center; z-index: 3; pointer-events: none; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fcc; }
   /* book */
   #book { position: fixed; right: 16px; top: 50%; transform: translateY(-50%); width: min(420px, 46vw); pointer-events: auto; background: #d9ccaa; color: #2a1d10; padding: 18px 20px; z-index: 4; font-family: Georgia, serif; box-shadow: 6px 6px 0 #000; max-height: 90vh; overflow: auto; }
   #book h3 { margin: 0; font-size: 20px; text-align: center; letter-spacing: 1px; }
@@ -127,15 +133,15 @@
 <!-- ?v= stamps make browsers fetch fresh files after each push. Bump them all before pushing. -->
 <script type="importmap">{ "imports": {
   "three": "./lib/three.module.js",
-  "./src/game.js": "./src/game.js?v=1797416131",
-  "./src/ghostlines.js": "./src/ghostlines.js?v=1797416131",
-  "./src/house.js": "./src/house.js?v=1797416131",
-  "./src/layout.js": "./src/layout.js?v=1797416131",
-  "./src/minimap.js": "./src/minimap.js?v=1797416131",
-  "./src/net.js": "./src/net.js?v=1797416131",
-  "./src/voice.js": "./src/voice.js?v=1797416131",
-  "./src/words.js": "./src/words.js?v=1797416131",
-  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797416131"
+  "./src/game.js": "./src/game.js?v=1797421024",
+  "./src/ghostlines.js": "./src/ghostlines.js?v=1797421024",
+  "./src/house.js": "./src/house.js?v=1797421024",
+  "./src/layout.js": "./src/layout.js?v=1797421024",
+  "./src/minimap.js": "./src/minimap.js?v=1797421024",
+  "./src/net.js": "./src/net.js?v=1797421024",
+  "./src/voice.js": "./src/voice.js?v=1797421024",
+  "./src/words.js": "./src/words.js?v=1797421024",
+  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797421024"
 } }</script>
 <script src="lib/peerjs.min.js"></script>
 </head>
@@ -232,6 +238,7 @@
   <div id="log"></div>
   <div id="prompt"></div>
   <div id="held"></div>
+  <div id="chat" class="hide" aria-live="off"><div class="live" id="chatLive"></div><div id="chatLines"></div></div>
   <div id="mic"><div class="small" id="volWord">mic off</div><div class="meter" id="hudMeter"><i></i><span class="z1"></span><span class="z2"></span></div><div id="heardMe"></div></div>
   <div id="sub"></div>
   <canvas id="map" width="170" height="170" aria-label="Minimap"></canvas>
@@ -248,7 +255,7 @@
 <div id="flash"></div>
 <div id="slats" class="hide"></div>
 <canvas id="crt" class="hide" width="320" height="240" aria-label="Van monitor"></canvas>
-<div id="down" class="hide">You got got. A teammate can wake you up (E).</div>
+<div id="down" class="hide"><div>You got got. You're a petty little ghost now.<br><small>Click: flick the lights · E: knock stuff over · F: moan · a teammate can revive your body (E on it)</small></div></div>
 
 <div id="settings" class="panel hide" role="dialog" aria-label="Settings"><div class="sheet">
   <div class="hdr">SETTINGS <span id="sNote" style="font-size:12px;letter-spacing:0">(the game keeps going, he doesn't pause)</span></div>
@@ -267,10 +274,11 @@
   <table id="endRows"></table>
   <div id="endStats" class="small"></div>
   <p id="endReview" style="font-style:italic"></p>
+  <div id="shop"></div>
   <button id="againBtn">Next house</button>
   <span id="endWait" class="small"></span>
 </div></div>
 
-<script type="module" src="src/main.js?v=1797416131"></script>
+<script type="module" src="src/main.js?v=1797421024"></script>
 </body>
 </html>

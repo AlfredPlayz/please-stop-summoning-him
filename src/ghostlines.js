@@ -135,3 +135,24 @@ export function boxKind(text) {
   for (const [kind, re] of BOX_TRIGGERS) if (re.test(t)) return kind;
   return null;
 }
+
+// Dale's iPad livestream chat. A handful of viewers, mostly bots. {name} = someone in the crew.
+export const CHAT_USERS = ['xX_GhostDad_Xx', 'dale_fan_1', 'mom', 'skibidi_realtor', 'spooky_steve', 'not_a_ghost', 'bot_4471', 'housewatcher', 'cheap_crew_hater', 'grandma_d'];
+export const CHAT = {
+  start: ['first', 'is this live', 'why is it sideways', 'dale ur camera is on'],
+  idle: ['W crew', 'is this real', '{name} looking kinda nervous', 'nothing is happening lol', 'he\'s behind u', 'jk', 'what\'s that noise', 'do a flip {name}', 'how much is this house', 'mods?', 'L stream', 'who let {name} hold the gear'],
+  hunt: ['RUNNNN', 'HE\'S COMING', 'bro is NOT making it', 'go go go go', 'closet. CLOSET.'],
+  summon: ['he said it lmaooo', '{name} said the name 💀', 'why would you say it', 'chat he said it'],
+  spat: ['wrong ghost 💀💀', 'did u even read the journal', 'L', 'ratio + wrong ghost'],
+  clip: ['CLIP IT', 'WAS THAT A GHOST??', 'NO WAY', 'clipped. going viral.', '👻👻👻'],
+  call: ['his mom is calling lol', 'tell her hi', 'ghost has a MOM??'],
+  decor: ['who microwaved fish', 'interior design ghost', 'he has taste tbh'],
+  won: ['GG', 'W crew fr', 'he got VACUUMED', 'subscribed'],
+  lost: ['GG go next', 'L crew', 'unsubscribed'],
+};
+// His mom calls. [who, line]: 'ghost' or 'mom'.
+export const MOM_CALLS = [
+  [['ghost', 'hello? ...MOM. I\'m working.'], ['mom', 'are you eating? you look thin. see-through, even.'], ['ghost', 'mom i\'m DEAD.'], ['mom', 'that\'s no excuse not to call.']],
+  [['ghost', 'mom. there are people in the house.'], ['mom', 'are they nice? are they single?'], ['ghost', 'MOM. they have a vacuum.'], ['mom', 'good, your room is a mess.']],
+  [['ghost', 'what. no. i\'m haunting.'], ['mom', 'your cousin got a job haunting a castle.'], ['ghost', 'this is a three bedroom, mom.'], ['mom', 'mm.']],
+];

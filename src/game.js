@@ -4,7 +4,7 @@
 import { rng, pick, makeGhostName, cleanWord, ADJ, fullName, cap, saysName } from './words.js';
 import { CIRCLE, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS, FRONT_DOOR, CLOSETS, inHouse, inVan,
   WALKIE_SPOTS, FLASH_SPOTS, GEAR_SPOTS, ROOMS } from './layout.js';
-import { PERSONAS, BOX, fillLine, replyKind, boxKind } from './ghostlines.js';
+import { PERSONAS, BOX, CHAT, CHAT_USERS, fillLine, replyKind, boxKind } from './ghostlines.js';
 
 export const OFFERINGS = ['Rubber Duck', 'Casserole', 'Live Laugh Love Sign', 'Garden Gnome', 'Scented Candle', "Realtor's Headshot"];
 export const LEVELS = ['Calm', 'Uneasy', 'Disturbed', 'Hunting', 'You made it worse'];
@@ -27,9 +27,20 @@ export const TYPES = {
   breather: { name: 'The Breather', ev: ['emf', 'box', 'prints'], foot: 11, tip: 'Heavy breathing on the walkies. Ew.' },
 };
 export const GEAR = [['thermo', 'Meat Thermometer'], ['emf', 'TV Remote "EMF"'], ['box', 'Spirit Box (car radio)'], ['camera', 'Toy Camera'],
-  ['flour', 'Bag of Flour'], ['ruler', 'Ruler'], ['vac', "Dale's Shop Vac"]];
+  ['flour', 'Bag of Flour'], ['ruler', 'Ruler'], ['vac', "Dale's Shop Vac"], ['ipad', "Dale's iPad (on a stick)"]];
+// Dale's garage sale, between houses: barely-better gear, bought with the crew's pay (saved on the host).
+export const SHOP = [
+  { k: 'celsius', name: 'Thermometer with Celsius on it', price: 150, what: 'No more "MEDIUM RARE".' },
+  { k: 'batteries', name: 'Fresh AA batteries (for the remote)', price: 100, what: 'The "EMF" picks up from further away.' },
+  { k: 'flour2', name: 'Second bag of flour', price: 80, what: 'Twice the flour.' },
+  { k: 'walkies', name: 'Walkie batteries (used, once)', price: 120, what: 'Walkies cut out half as much.' },
+  { k: 'vac', name: 'Shop vac, fewer holes', price: 250, what: 'Sucks him up in 2 seconds instead of 3.' },
+  { k: 'ruler12', name: 'A ruler with all 12 inches', price: 60, what: 'Does nothing. Feels amazing.' },
+];
 export const COST = { photo: 2, insult: 5, wrongType: 30 };
-const DECAY = 0.25, CHASE_TIME = 10, SUCK_TIME = 3, LURE_TIME = 25;
+const DECAY = 0.25, CHASE_TIME = 10, LURE_TIME = 25, CALL_TIME = 12;
+// He redecorates (once each): flips Dale's doorway signs, microwaves fish, puts the toilet seat up, infomercials on the TV.
+export const DECOR = { signs: 'flipped all of Dale\'s signs upside down', fish: 'microwaved fish. The whole house smells.', seat: 'put the toilet seat up. It was down.', tv: 'turned on the TV. Infomercials. Loud.' };
 // Sanity: drains in the house (faster alone, in the dark, near him), comes back in the van.
 // Below 50 average, he starts hunting; the lower it gets, the more often.
 export const SANITY = { drain: 0.12, alone: 1.8, dark: 1.5, nearGhost: 1.5, van: 0.9, huntBelow: 50, huntRate: 0.05, huntTime: 15, huntCooldown: 25, grace: 45 };
@@ -39,8 +50,11 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 export class Game {
   // forms: { playerId: { words: [up to 4 free words] } } from Dale's waiver. Re-checked here (trust boundary).
-  constructor(seed, playerIds, forms = {}) {
+  // upgrades: keys from SHOP the crew owns (from the host's save). Unknown keys are ignored.
+  constructor(seed, playerIds, forms = {}, upgrades = []) {
     const R = this.R = rng(seed);
+    this.up = new Set((Array.isArray(upgrades) ? upgrades : []).filter((k) => SHOP.some((x) => x.k === k)));
+    this.suckTime = this.up.has('vac') ? 2 : 3;
     this.seed = seed;
     this.t = 0;
     this.phase = 'play';
@@ -62,7 +76,7 @@ export class Game {
 
     this.nameKnown = false; // the monitor shows his first name after the first slip
     this.anger = 0; this.peakLevel = 0;
-    this.stats = { summons: 0, photos: 0, downs: 0, wrong: 0 };
+    this.stats = { summons: 0, photos: 0, downs: 0, wrong: 0, calls: 0 };
     this.events = [];
     this.players = {};
     for (const id of playerIds) this.addPlayer(id);
@@ -87,6 +101,9 @@ export class Game {
     this.locked = false; // front door, during hunts
     this.sign = false; this.pizza = false;
     this.skipVotes = new Set();
+    this.decor = new Set();
+    this.stream = { viewers: 0, peak: 0, clips: 0, nextChat: 0, nextClip: 0 }; // Dale's iPad livestream
+    this.nextCall = 70 + R() * 50; // his mom
     const h = pick(R, this.home);
     this.ghost = { x: h.x, z: h.z, vis: 0, mode: 'lurk', target: null, until: 0, to: null, wander: 0, suck: 0 };
     this.nextHunt = SANITY.grace; this.nextAct = 20; this.nextQuirk = 12; this.nextLure = 0;
@@ -113,7 +130,7 @@ export class Game {
   addPlayer(id, name = id, look) {
     const n = Object.keys(this.players).length;
     this.players[id] ??= { id, name, x: SPAWN.x + (n - 1.5) * 0.6, z: SPAWN.z, ry: Math.PI / 2, down: false, loud: 0,
-      inv: [null, null], active: 0, sanity: 100, hidden: -1, radio: false, vac: false };
+      inv: [null, null], active: 0, sanity: 100, hidden: -1, radio: false, vac: false, body: null, nextPetty: 0 };
     this.players[id].look = cleanLook(look ?? this.players[id].look, n); // untrusted: clamped
   }
   removePlayer(id) {
@@ -124,7 +141,20 @@ export class Game {
   alive() { return Object.values(this.players).filter((p) => !p.down); }
   get level() { return Math.min(4, Math.floor(this.anger / 25)); }
   get hunting() { return this.ghost.mode === 'chase'; }
-  emit(type, data = {}) { this.events.push({ type, ...data }); }
+  emit(type, data = {}) { this.events.push({ type, ...data }); this.streamReact(type, data); }
+  // --- Dale's iPad livestream: on while it stands somewhere in the house (not in someone's hand) ---
+  get ipad() { return this.items.find((i) => i.kind === 'ipad'); }
+  get streaming() { const i = this.ipad; return !!i && !i.holder && inHouse(i) && this.phase === 'play'; }
+  chat(kind, vars = {}) {
+    if (!CHAT[kind]) return;
+    this.events.push({ type: 'chat', user: pick(this.R, CHAT_USERS), text: fillLine(pick(this.R, CHAT[kind]), vars) });
+  }
+  streamReact(type, data) {
+    if (!this.stream || !CHAT[type] || !this.streaming || this.R() > 0.8) return;
+    const bump = { hunt: 12, summon: 6, spat: 10, won: 30, lost: 5 }[type] ?? 2;
+    this.stream.viewers += bump; this.stream.peak = Math.max(this.stream.peak, this.stream.viewers);
+    this.chat(type, { name: data.name || pick(this.R, Object.values(this.players))?.name || 'someone' });
+  }
   msg(text, to) { this.emit('msg', { text, to }); }
   rage(n, why) {
     this.anger = Math.min(100, this.anger + n);
@@ -150,7 +180,7 @@ export class Game {
   // --- player actions ---
   move(id, x, z, ry, loud) {
     const p = this.players[id];
-    if (!p || p.down) return;
+    if (!p) return; // downed players float around as petty ghosts
     p.loud = loud; // relative to their calibrated normal voice
     if (p.hidden >= 0) return; // stays put inside the closet
     if (Math.hypot(x - p.x, z - p.z) > 3) return; // ignore teleports
@@ -174,8 +204,8 @@ export class Game {
       Object.assign(p, { hidden: -1, x: c.fx, z: c.fz });
       return this.emit('closet', { id, c: c.id, out: true });
     }
-    const downed = Object.values(this.players).find((q) => q.down && q.id !== id && dist(p, q) < 1.6);
-    if (downed) { downed.down = false; downed.sanity = Math.max(downed.sanity, 30); this.msg(`${p.name} slapped ${downed.name} awake.`); return; }
+    const downed = Object.values(this.players).find((q) => q.down && q.id !== id && q.body && dist(p, q.body) < 1.6);
+    if (downed) { Object.assign(downed, { down: false, x: downed.body.x, z: downed.body.z, body: null, sanity: Math.max(downed.sanity, 30) }); this.msg(`${p.name} slapped ${downed.name} awake.`); return; }
     let best = null, bd = 1.6;
     for (const it of this.items) {
       if (it.holder) continue;
@@ -198,6 +228,21 @@ export class Game {
     this.takeFrom(p, it);
     Object.assign(it, { x: p.x - Math.sin(p.ry) * 0.6, z: p.z - Math.cos(p.ry) * 0.6 });
   }
+  // Downed = a petty little ghost: flick lights, knock stuff over, moan at your friends.
+  petty(id, k) {
+    const p = this.players[id];
+    if (!p?.down || this.phase !== 'play' || this.t < p.nextPetty) return;
+    p.nextPetty = this.t + 3;
+    if (k === 'flick') this.emit('flick', { x: p.x, z: p.z, name: p.name });
+    if (k === 'moan') this.emit('moan', { x: p.x, z: p.z, petty: true });
+    if (k === 'knock') {
+      const it = this.items.filter((i) => !i.holder && dist(i, p) < 1.6).sort((a, b) => dist(a, p) - dist(b, p))[0];
+      if (!it) return;
+      const a = this.R() * Math.PI * 2, nx = it.x + Math.cos(a), nz = it.z + Math.sin(a);
+      if (!solid(tileAt(nx, nz))) Object.assign(it, { x: nx, z: nz });
+      this.emit('throw', { x: it.x, z: it.z });
+    }
+  }
   slot(id, i) { const p = this.players[id]; if (p && (i === 0 || i === 1)) p.active = i; }
   radio(id, on) { const p = this.players[id]; if (p) p.radio = !!on && !p.down && this.hasKind(p, 'walkie'); }
   vac(id, on) { const p = this.players[id]; if (p) p.vac = !!on && !p.down && this.activeItem(p)?.kind === 'vac'; }
@@ -211,7 +256,7 @@ export class Game {
     if (it.kind === 'camera') return this.photo(p);
     if (it.kind === 'ruler') return this.measure(p);
     if (it.kind === 'flour') {
-      if (this.flour.length >= 6) return this.msg('The flour bag is empty. Dale bought the small one.', id);
+      if (this.flour.length >= (this.up.has('flour2') ? 12 : 6)) return this.msg('The flour bag is empty. Dale bought the small one.', id);
       this.flour.push({ x: p.x - Math.sin(p.ry) * 0.9, z: p.z - Math.cos(p.ry) * 0.9, prints: false });
       return this.emit('flour', { id });
     }
@@ -242,6 +287,7 @@ export class Game {
     if (mate) return say(`${mate.name}: 5'11". They said 6'. Liar.`);
     if (DOORS.some((d) => dist(d, p) < 2)) return say('Door: exactly 1 door tall. Checks out.');
     if (inVan(p)) return say('Van: too long to parallel park. Proven.');
+    if (this.up.has('ruler12')) return say('12 inches. All of them. Finally.');
     say(pick(this.R, ['This ruler is 11 inches. Someone snapped an inch off.', 'Floor: yep, that\'s floor.', 'Your own hand: 7 in. Ok.', 'Wall: tall. Science.', 'Air: 0 in. Hm.']));
   }
   // The van monitor's journal: anyone in the van can tick evidence and pick his type.
@@ -326,6 +372,8 @@ export class Game {
       ['Eviction fee', won ? 300 : 0],
       ['Ghost photos', this.stats.photos * 100],
       ['Speed bonus', won ? Math.max(0, Math.round((900 - this.t) * 0.4)) : 0],
+      ['Stream donations', Math.round(this.stream.peak * 1.5)],
+      ['Viral clips', this.stream.clips * 50],
       ['Wrong ghost type', -this.stats.wrong * 75],
       ['Property damage', -this.peakLevel * 50],
     ];
@@ -348,7 +396,7 @@ export class Game {
     // Too angry: an instant hunt, then he simmers down a bit.
     if (lvl >= 4 && !this.hunting && prey.length) { this.startHunt(lowest(prey)); this.anger = 70; this.msg('You made it worse.'); }
     // Sanity hunts: the lower the crew's average sanity, the more likely each second.
-    if (!this.hunting && g.mode !== 'lured' && this.t > this.nextHunt && prey.length && alive.length) {
+    if (!this.hunting && g.mode !== 'lured' && g.mode !== 'phone' && this.t > this.nextHunt && prey.length && alive.length) {
       const avg = alive.reduce((a, q) => a + q.sanity, 0) / alive.length;
       const rate = Math.max(0, (SANITY.huntBelow - avg) / SANITY.huntBelow) * SANITY.huntRate * (this.type === 'sulker' ? 0.5 : 1) + (lvl >= 3 ? 0.03 : 0);
       if (R() < rate * dt) this.startHunt(lowest(prey), this.type === 'sulker' ? 22 : SANITY.huntTime);
@@ -368,7 +416,7 @@ export class Game {
         g.z += (target.z - g.z) / d * Math.min(d, sp * dt);
         if (d < 0.8) {
           if (target.hidden >= 0) { const c = CLOSETS[target.hidden]; Object.assign(target, { hidden: -1, x: c.fx, z: c.fz }); this.emit('closet', { id: target.id, c: c.id, out: true }); }
-          target.down = true; this.stats.downs++;
+          target.down = true; target.body = { x: target.x, z: target.z }; this.stats.downs++;
           this.dropAll(target);
           this.msg(`${target.name} got got.`);
           this.ghostSay(this.voice.caught);
@@ -378,6 +426,14 @@ export class Game {
       }
     } else if (g.mode === 'summoned' && this.t > g.until) g.mode = 'lurk';
     else if (g.mode === 'peek' && this.t > g.until) g.mode = 'lurk';
+    else if (g.mode === 'phone' && this.t > g.until) { g.mode = 'lurk'; this.emit('hangup'); }
+
+    // His mom calls. He stops everything to argue with her: the one time he's easy to vac.
+    if (g.mode === 'lurk' && this.t > this.nextCall) {
+      this.nextCall = this.t + 120 + R() * 60; this.stats.calls++;
+      Object.assign(g, { mode: 'phone', until: this.t + CALL_TIME, to: null });
+      this.emit('call', { x: g.x, z: g.z });
+    }
 
     // Lure: junk dropped in the circle. He can't resist; he comes and sniffs it for a while.
     const bait = this.items.find((it) => it.kind === 'offering' && !it.holder && dist(it, CIRCLE) < CIRCLE.r);
@@ -398,10 +454,10 @@ export class Game {
       }
     }
     // Shop vac: hold it on him while he's in the circle.
-    const sucking = g.mode === 'lured' && g.until && alive.some((p) => p.vac && this.activeItem(p)?.kind === 'vac' && dist(p, g) < 3.5);
+    const sucking = ((g.mode === 'lured' && g.until) || g.mode === 'phone') && alive.some((p) => p.vac && this.activeItem(p)?.kind === 'vac' && dist(p, g) < 3.5);
     g.suck = sucking ? g.suck + dt : Math.max(0, g.suck - dt);
     if (sucking && !this.journal.type) { g.suck = 0; if (this.t > (this.nextNag || 0)) { this.nextNag = this.t + 4; this.msg('The vac has a dial with ghost types on it. Pick his type on the van monitor first.'); } }
-    if (g.suck >= SUCK_TIME) {
+    if (g.suck >= this.suckTime) {
       if (this.journal.type === this.type) return this.win(), this.flush();
       // Wrong setting: the vac coughs him back out, angrier, and he goes straight for whoever was holding it.
       const vacer = alive.find((p) => p.vac) || prey[0];
@@ -444,6 +500,19 @@ export class Game {
     }
 
     g.vis = g.mode === 'lurk' || (g.mode === 'lured' && !g.until) ? 0 : 1;
+
+    // The stream: idle chat, and clips when he shows up in front of the iPad.
+    if (this.streaming) {
+      const ip = this.ipad;
+      if (!this.stream.viewers) { this.stream.viewers = 3; this.stream.peak = 3; this.chat('start'); }
+      if (this.t > this.stream.nextChat) { this.stream.nextChat = this.t + 7 + R() * 7; this.chat('idle', { name: pick(R, Object.values(this.players)).name }); }
+      if (g.vis && this.t > this.stream.nextClip && this.inShot({ ...ip, ry: Math.atan2(-(g.x - ip.x), -(g.z - ip.z)) }, 8)) {
+        this.stream.nextClip = this.t + 10;
+        if (this.stream.clips < 3) this.stream.clips++;
+        this.stream.viewers += 25; this.stream.peak = Math.max(this.stream.peak, this.stream.viewers);
+        this.chat('clip');
+      }
+    }
     this.spot();
 
     // Sanity.
@@ -469,6 +538,14 @@ export class Game {
       return;
     }
     if (!this.sign && roll < 0.24) { this.sign = true; this.emit('sign'); return; }
+    const left = Object.keys(DECOR).filter((k) => !this.decor.has(k));
+    if (left.length && roll < 0.42) {
+      const k = pick(R, left), where = { fish: 'K', seat: 'A' }[k];
+      const at = (where && lootTiles().find((t) => t.room === where)) || (k === 'tv' ? CIRCLE : g);
+      this.decor.add(k);
+      this.emit('decor', { k, x: at.x, z: at.z }); this.spike(at.x, at.z);
+      return;
+    }
     const junk = this.items.filter((it) => !it.holder && inHouse(it) && dist(it, g) < 6 && !(it.kind === 'offering' && dist(it, CIRCLE) < CIRCLE.r));
     if (junk.length && (roll < 0.6 || this.type === 'snacker')) {
       const it = junk.find((j) => this.type === 'snacker' && j.label === 'Casserole') || pick(R, junk);
@@ -504,20 +581,21 @@ export class Game {
     const g = this.ghost;
     return {
       t: Math.round(this.t * 10) / 10, phase: this.phase, anger: Math.round(this.anger), nameKnown: this.nameKnown,
-      seen: [...this.seen], ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode, suck: +(g.suck / SUCK_TIME).toFixed(2) },
-      doors: [...this.open], locked: this.locked, blackout: this.t < this.blackoutUntil, sign: this.sign,
+      seen: [...this.seen], ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode, suck: +(g.suck / this.suckTime).toFixed(2) },
+      doors: [...this.open], locked: this.locked, blackout: this.t < this.blackoutUntil, sign: this.sign, decor: [...this.decor],
+      stream: this.streaming ? this.stream.viewers : 0,
       journal: { ev: [...this.journal.ev], type: this.journal.type },
       flour: this.flour.map((f) => ({ x: +f.x.toFixed(2), z: +f.z.toFixed(2), prints: f.prints })),
       emf: this.emf.map((e) => ({ x: +e.x.toFixed(1), z: +e.z.toFixed(1), lvl: e.lvl })),
       players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, sanity: Math.round(p.sanity), vac: p.vac,
-        inv: p.inv, active: p.active, hidden: p.hidden, radio: p.radio, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down })),
+        inv: p.inv, active: p.active, hidden: p.hidden, radio: p.radio, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down, body: p.body })),
       items: this.items.map((it) => ({ id: it.id, holder: it.holder, x: +it.x.toFixed(2), z: +it.z.toFixed(2) })),
     };
   }
   // Sent once per round: everything that doesn't change.
   config() {
     return {
-      seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName), temps: this.temps,
+      seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName), temps: this.temps, upgrades: [...this.up],
       waiverQuote: this.waiverQuote(),
       crew: Object.values(this.players).map((p) => ({ name: p.name, look: p.look })),
       items: this.items.map(({ id, kind, label }) => ({ id, kind, label })),

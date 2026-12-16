@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { buildHouse, buildDoors, itemMesh, ghostMesh, playerMesh, flourMesh } from './house.js';
 import { BOOK, CIRCLE, SPAWN, DOORS, CLOSETS, TV, FRONT_DOOR, blocked, tileAt, inVan, LOOKS, cleanLook } from './layout.js';
-import { Game, LEVELS, TYPES, EVIDENCE } from './game.js';
+import { Game, LEVELS, TYPES, EVIDENCE, SHOP, DECOR } from './game.js';
+import { MOM_CALLS } from './ghostlines.js';
 import { cap, cleanWord, NOUN, ADJ } from './words.js';
 const pick = (a) => a[(Math.random() * a.length) | 0];
 import { isOffensive } from '../lib/wordfilter.js';
@@ -279,6 +280,7 @@ function hostOnMessage(from, m) {
   else if (m.t === 'gear') game.useGear(from);
   else if (m.t === 'vac') game.vac(from, !!m.on);
   else if (m.t === 'skip') game.skip(from);
+  else if (m.t === 'petty') game.petty(from, String(m.k));
   else if (m.t === 'jev') game.journalEv(from, String(m.k), !!m.on);
   else if (m.t === 'jtype') game.journalType(from, m.k == null ? null : String(m.k));
   else if (m.t === 'drop') game.drop(from);
@@ -294,7 +296,7 @@ function hostOnLeave(id) {
 
 function startRound() {
   const ids = Object.keys(names);
-  game = new Game((Math.random() * 2 ** 31) | 0, ids, forms);
+  game = new Game((Math.random() * 2 ** 31) | 0, ids, forms, bank().up);
   for (const id of ids) { game.addPlayer(id, names[id], looks[id]); game.players[id].name = names[id]; }
   applyCfg(game.config());
   if (mode === 'host') net.broadcast({ t: 'cfg', cfg: game.config() });
@@ -319,7 +321,7 @@ function applyCfg(c) {
   for (const it of cfg.items) { const m = itemMesh(it); scene.add(m); itemMeshes.set(it.id, m); }
   Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 1.2, z: SPAWN.z, yaw: Math.PI / 2, pitch: 0 }); // in the van, facing out the back doors
   $('lobby').classList.add('hide'); $('end').classList.add('hide'); $('hud').classList.remove('hide');
-  minimap.resetFog(); house.sign.rotation.set(0, Math.PI, 0); signDown = false;
+  minimap.resetFog(); house.sign.rotation.set(0, Math.PI, 0); house.sign.position.y = 1.6; signDown = false; $('chatLines').innerHTML = ''; myBody = null;
   flourMeshes.forEach((m) => m.removeFromParent()); flourMeshes.length = 0;
   doors.forEach((d) => (d.pivot.rotation.y = 0));
   V.stopMenuMusic(); V.startAmbience();
@@ -454,6 +456,12 @@ addEventListener('keydown', (e) => {
   if (!cfg || ended || introOn || settingsOpen()) return;
   keys.add(e.code);
   if (e.code === 'Enter') { openType(); e.preventDefault(); }
+  const ghostly = !!snap?.players.find((p) => p.id === myId)?.down; // downed: petty ghost controls
+  if (ghostly) {
+    if (e.code === 'KeyE') act({ t: 'petty', k: 'knock' });
+    if (e.code === 'KeyF') act({ t: 'petty', k: 'moan' });
+    return;
+  }
   if (e.code === 'KeyE') {
     if (crtOpen) closeCrt();
     else if (nearTV() && tvStatic) smackTV();
@@ -506,6 +514,7 @@ function sendSpeech(text, vol) {
 // Click / F: use the gear in your hand. The vac is held down; everything else is one click.
 let lastGear = 0, vacOn = false;
 function gearDown() {
+  if (snap?.players.find((p) => p.id === myId)?.down) return act({ t: 'petty', k: 'flick' });
   if (!snap || !held) return;
   if (held.kind === 'vac') { vacOn = true; return act({ t: 'vac', on: true }); }
   if (!['camera', 'flour', 'ruler'].includes(held.kind)) return;
@@ -536,7 +545,7 @@ function onEvent(e) {
       break;
     case 'ghostSay': ghostTalk(e.text, e); break;
     case 'box': if (e.ok) ghostTalk(e.text, e, 'box'); else V.sfx.boxStatic(e); break;
-    case 'moan': V.sfx.moan(e); break;
+    case 'moan': V.sfx.moan(e); if (e.petty && Math.hypot(e.x - me.x, e.z - me.z) < HEAR) subtitle('👻 a petty ghost', 'oooOOOooo', 'ghost'); break;
     case 'breath': { const p = snap?.players.find((q) => q.id === myId); if (p?.inv.some((id) => id != null && cfg.items[id].kind === 'walkie')) { V.sfx.breath(); log('Someone is breathing on the walkies. It\'s not any of you.'); } break; }
     case 'photoGhost': V.sfx.sting(); toast('THERE\'S SOMETHING IN THE PHOTO', 2200); log('A blurry smudge with a face. That counts as evidence.'); break;
     case 'flour': V.sfx.poof(); break;
@@ -549,6 +558,10 @@ function onEvent(e) {
     case 'skipVotes': $('introVotes').textContent = `Skip votes: ${e.n}/${e.need}`; break;
     case 'skipIntro': introSkip?.(); break;
     case 'hunt': toast('RUN', 1200); V.sfx.sting(); break;
+    case 'chat': addChat(e.user, e.text); break;
+    case 'flick': if (Math.hypot(e.x - me.x, e.z - me.z) < 8) { flicker = 0.8; V.sfx.creak(); } break;
+    case 'decor': decorate(e); break;
+    case 'call': momCall(e); break;
     case 'closet': if (e.id === myId) { V.sfx.creak(); if (e.out) canvas.requestPointerLock?.()?.catch?.(() => {}); } break;
     case 'won': ended = true; V.sfx.slurp(); setTimeout(() => showEnd(e), 3500); break; // let his last words land
     case 'lost': ended = true; setTimeout(() => showEnd(e), 800); break;
@@ -570,6 +583,23 @@ const REVIEWS = [
   '"I asked for an eviction, not a seance." — Dale',
   '"Would hire again, legally I have to say that." — Dale',
 ];
+// ---------- Dale's garage sale: the crew's money and upgrades live on the host's computer ----------
+function bank() {
+  try { const b = JSON.parse(localStorage.psh_bank); if (Number.isFinite(b.cash) && Array.isArray(b.up)) return b; } catch {}
+  return { cash: 0, up: [] };
+}
+function saveBank(b) { localStorage.psh_bank = JSON.stringify(b); return b; }
+function drawShop(b) {
+  const host = mode !== 'client';
+  $('shop').innerHTML = `<b>DALE'S GARAGE SALE</b> <span class="small">(crew money: $${b.cash}${host ? '' : ' · only the host can buy, go yell at them'})</span>`
+    + SHOP.map((x) => `<button data-buy="${x.k}" ${!host || b.up.includes(x.k) || b.cash < x.price ? 'disabled' : ''}>${b.up.includes(x.k) ? '✓ ' : `$${x.price} · `}${esc(x.name)} <span class="small">${esc(x.what)}</span></button>`).join('');
+}
+$('shop').addEventListener('click', (e) => {
+  const k = e.target.closest('[data-buy]')?.dataset.buy, x = SHOP.find((s) => s.k === k), b = bank();
+  if (!x || mode === 'client' || b.up.includes(k) || b.cash < x.price) return;
+  V.sfx.chime();
+  drawShop(saveBank({ cash: b.cash - x.price, up: [...b.up, k] }));
+});
 function showEnd(e) {
   ended = true; V.setDrone(0);
   document.exitPointerLock?.();
@@ -579,6 +609,7 @@ function showEnd(e) {
     + `<tr><td><b>Paid</b></td><td><b>$${e.pay.total}</b></td></tr>`;
   $('endStats').textContent = `He was ${e.typeName}. You summoned him ${e.stats.summons} time${e.stats.summons === 1 ? '' : 's'}. He answered to "${e.first}".`;
   $('endReview').textContent = REVIEWS[(Math.random() * REVIEWS.length) | 0];
+  drawShop(e.bank || bank());
   $('againBtn').classList.toggle('hide', mode === 'client');
   $('endWait').textContent = mode === 'client' ? 'Waiting for the host to pick the next house.' : '';
   $('end').classList.remove('hide');
@@ -644,6 +675,8 @@ function drawTV(lvl) {
     g.strokeStyle = '#3a3'; g.strokeRect(4, 25, 152, 22);
     g.beginPath(); angerHist.forEach((a, i) => g.lineTo(4 + i * 2.55, 46 - a * 0.2)); g.strokeStyle = '#9f9'; g.stroke();
     g.fillStyle = '#5f5'; g.fillText(snap.nameKnown ? `DO NOT SAY: ${cfg.ghostName.first.toUpperCase()}` : 'NAME: ??? (find his name tag)', 4, 58);
+    const dec = snap.decor || [];
+    if (dec.length) { g.fillStyle = '#ff5'; g.fillText([dec.includes('fish') && 'SMELL: FISH', dec.includes('seat') && 'SEAT: UP', dec.includes('tv') && 'TV: ON'].filter(Boolean).join(' · '), 4, 116); }
     g.fillText('CREW SANITY', 4, 70);
     snap.players.slice(0, 4).forEach((p, i) => {
       const y = 76 + i * 11;
@@ -672,7 +705,7 @@ function radioTick(mine, lvl) {
     const v = voices.get(p.id);
     if (!v || p.id === myId) continue;
     const on = p.radio && iHave && !muted.has(p.id);
-    const cut = Math.random() < 0.01 + lvl * 0.03; // it cuts out more when he's angry
+    const cut = Math.random() < (0.01 + lvl * 0.03) * (cfg.upgrades?.includes('walkies') ? 0.5 : 1); // it cuts out more when he's angry
     if (on !== !!v.was) { V.sfx.squelch(); v.was = on; }
     v.radio.gain.value = on && !cut ? 1 : 0;
     anyone ||= on;
@@ -701,6 +734,38 @@ $('players').addEventListener('click', (e) => {
 
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+// ---------- Dale's iPad livestream chat ----------
+function addChat(user, text) {
+  const d = document.createElement('div'); d.innerHTML = `<b>${esc(user)}:</b> ${esc(text)}`;
+  $('chatLines').append(d);
+  while ($('chatLines').children.length > 7) $('chatLines').firstChild.remove();
+}
+
+// ---------- he redecorates ----------
+function decorate(e) {
+  log(`Somebody ${DECOR[e.k]}`);
+  if (e.k === 'fish') V.sfx.microwave(e);
+  if (e.k === 'seat') V.sfx.knock(0.5);
+  if (e.k === 'tv') V.speak("BUT WAIT! THERE'S MORE! CALL NOW AND GET A SECOND ONE FREE!", 'realtor', null, e);
+  if (e.k === 'signs') V.sfx.thud();
+}
+
+// ---------- his mom calls ----------
+function momCall(e) {
+  V.sfx.ring(e);
+  const convo = MOM_CALLS[(Math.random() * MOM_CALLS.length) | 0];
+  let t = 2200;
+  for (const [who, line] of convo) {
+    setTimeout(() => {
+      if (ended) return;
+      V.speak(line, who === 'mom' ? 'mom' : 'ghost', null, e);
+      if (Math.hypot(e.x - me.x, e.z - me.z) < HEAR) subtitle(who === 'mom' ? '📱 His mom' : snap?.nameKnown ? cap(cfg.ghostName.first) : '???', line, 'ghost');
+    }, t);
+    t += 600 + line.length * 70;
+  }
+  log("A phone is ringing somewhere in the house. He's distracted.");
+}
+
 // ---------- the evidence journal (next to the van monitor; anyone in the van can edit it) ----------
 function journalHtml() {
   const ev = new Set(snap.journal.ev), pickd = snap.journal.type;
@@ -720,7 +785,7 @@ $('book').addEventListener('click', (e) => {
 });
 
 // ---------- main loop ----------
-let blackout = 0, signDown = false;
+let blackout = 0, signDown = false, myBody = null, signsFlipped = false;
 const flourMeshes = []; // one per flour pile, rebuilt when footprints show up
 let flicker = 0, sendT = 0, lastT = performance.now(), bob = 0;
 let lastHidden = null, closed = new Set(), tvStatic = 0, tvT = 0, radioOn = false, readT = 0, reading = '';
@@ -751,7 +816,7 @@ function frame(now) {
   if (game) {
     game.move(myId, me.x, me.z, me.yaw, loud);
     const evs = game.update(dt);
-    for (const e of evs) if (e.type === 'won' || e.type === 'lost') Object.assign(e, { pay: game.payout(), stats: game.stats, full: cfg.full, first: cfg.ghostName.first, typeName: TYPES[game.type].name });
+    for (const e of evs) if (e.type === 'won' || e.type === 'lost') { Object.assign(e, { pay: game.payout(), stats: game.stats, full: cfg.full, first: cfg.ghostName.first, typeName: TYPES[game.type].name }); e.bank = saveBank({ ...bank(), cash: bank().cash + e.pay.total }); }
     evs.forEach(onEvent);
     snap = game.snapshot();
     sendT -= dt;
@@ -775,11 +840,12 @@ function frame(now) {
   $('slats').classList.toggle('hide', !hiddenIn);
   const down = !!mine?.down;
   $('down').classList.toggle('hide', !down || ended);
+  if (down) myBody = mine.body; else if (myBody) { me.x = myBody.x; me.z = myBody.z; myBody = null; } // revived: back in your body
 
   // Move.
   if (hiddenIn) { me.x = hiddenIn.x; me.z = hiddenIn.z; }
-  else if (!down && !typing && !ended && !introOn) {
-    const sp = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 5.2 : 3.2;
+  else if (!typing && !ended && !introOn) {
+    const sp = down ? 3.6 : keys.has('ShiftLeft') || keys.has('ShiftRight') ? 5.2 : 3.2;
     let mx = 0, mz = 0;
     if (keys.has('KeyW')) mz -= 1; if (keys.has('KeyS')) mz += 1;
     if (keys.has('KeyA')) mx -= 1; if (keys.has('KeyD')) mx += 1;
@@ -788,21 +854,22 @@ function frame(now) {
       const s = Math.sin(me.yaw), c = Math.cos(me.yaw);
       const dx = (mx * c + mz * s) / len * sp * dt, dz = (-mx * s + mz * c) / len * sp * dt;
       const ox = me.x, oz = me.z;
-      if (!blocked(me.x + dx, me.z, closed)) me.x += dx;
-      if (!blocked(me.x, me.z + dz, closed)) me.z += dz;
+      const shut = down ? null : closed; // petty ghosts float through doors
+      if (!blocked(me.x + dx, me.z, shut)) me.x += dx;
+      if (!blocked(me.x, me.z + dz, shut)) me.z += dz;
       bob += dt * sp * 2.2;
       // Footsteps, by floor type.
       stepDist += Math.hypot(me.x - ox, me.z - oz);
-      if (stepDist > (sp > 4 ? 0.95 : 0.75)) {
+      if (!down && stepDist > (sp > 4 ? 0.95 : 0.75)) {
         stepDist = 0;
         const ch = tileAt(me.x, me.z);
         V.sfx.step({ L: 'carpet', B: 'carpet', K: 'tile', A: 'tile', G: 'concrete', R: 'concrete', Y: 'carpet' }[ch] || 'wood', sp > 4);
       }
     }
   }
-  camera.position.set(me.x, (down ? 0.4 : 1.6) + Math.sin(bob) * 0.04, me.z);
+  camera.position.set(me.x, (down ? 1.2 + Math.sin(now / 500) * 0.1 : 1.6) + Math.sin(bob) * 0.04, me.z);
   if (hiddenIn) camera.position.set(hiddenIn.x + hiddenIn.face[0] * 0.15, 1.55, hiddenIn.z + hiddenIn.face[1] * 0.15); // peeking through the slats
-  camera.rotation.set(down ? 0.3 : me.pitch, me.yaw, down ? 0.5 : 0);
+  camera.rotation.set(me.pitch, me.yaw, down ? Math.sin(now / 700) * 0.06 : 0);
   if (cine) { // intro cutscene camera
     const t = Math.min(1, (now - cine.t0) / cine.dur), e = t * t * (3 - 2 * t), [a, b, look] = cine.shot;
     camera.position.set(lerp(a[0], b[0], e), lerp(a[1], b[1], e), lerp(a[2], b[2], e));
@@ -815,14 +882,16 @@ function frame(now) {
     let o = others.get(p.id);
     if (!o) { o = { mesh: playerMesh(snap.players.indexOf(p), p.name, p.look), x: p.x, z: p.z }; scene.add(o.mesh); others.set(p.id, o); }
     o.x += (p.x - o.x) * Math.min(1, dt * 12); o.z += (p.z - o.z) * Math.min(1, dt * 12);
-    o.mesh.position.set(o.x, 0, o.z); o.mesh.rotation.set(p.down ? Math.PI / 2 : 0, p.ry, 0);
+    o.mesh.position.set(o.x, 0, o.z); o.mesh.rotation.set(0, p.ry, 0);
     o.mesh.visible = !introOn && p.hidden < 0; // the intro has its own goofing-off copies
     o.mesh.getObjectByName('torch').visible = activeOf(p)?.kind === 'flashlight';
-    if (p.down) o.mesh.position.y = 0.3;
+    if (p.down && p.body) { o.mesh.position.set(p.body.x, 0.3, p.body.z); o.mesh.rotation.set(Math.PI / 2, p.ry, 0); } // the body
+    if (p.down && !o.petty) { o.petty = ghostMesh(); o.petty.scale.setScalar(0.45); scene.add(o.petty); }
+    if (o.petty) { o.petty.visible = !!p.down && !introOn; o.petty.position.set(o.x, 0.6 + Math.sin(now / 300) * 0.1, o.z); o.petty.rotation.y = p.ry + Math.PI; }
     const pan = voices.get(p.id)?.pan;
     if (pan) { pan.positionX.value = o.x; pan.positionY.value = 1.6; pan.positionZ.value = o.z; }
   }
-  for (const [id, o] of others) if (!snap.players.some((p) => p.id === id)) { o.mesh.removeFromParent(); others.delete(id); }
+  for (const [id, o] of others) if (!snap.players.some((p) => p.id === id)) { o.mesh.removeFromParent(); o.petty?.removeFromParent(); others.delete(id); }
   const L = V.ctx.listener;
   if (L.positionX) {
     L.positionX.value = me.x; L.positionY.value = 1.6; L.positionZ.value = me.z;
@@ -853,6 +922,10 @@ function frame(now) {
     flourMeshes[i] = Object.assign(flourMesh(f.prints), { userData: { prints: f.prints } });
     flourMeshes[i].position.x = f.x; flourMeshes[i].position.z = f.z; scene.add(flourMeshes[i]);
   });
+  const flip = (snap.decor || []).includes('signs');
+  if (flip !== signsFlipped) { signsFlipped = flip; house.roomSigns.forEach((m) => (m.rotation.z = flip ? Math.PI : 0)); }
+  $('chat').classList.toggle('hide', !snap.stream || ended);
+  if (snap.stream) $('chatLive').textContent = `● LIVE · ${snap.stream} watching`;
   if ((snap.sign || signDown) && house.sign.position.y > 0.1) { house.sign.position.y = 0.05; house.sign.rotation.set(-Math.PI / 2, 0, 0.4); }
 
   // Ghost.
@@ -918,12 +991,13 @@ function gearTick(now, held, g) {
   if (held.kind === 'thermo') {
     const room = tileAt(me.x, me.z), base = cfg.temps[room] ?? (inVan(me) ? 21 : 9);
     const t = (base + (Math.random() - 0.5)).toFixed(1);
-    reading = Math.random() < 0.08 ? '🌡 MEDIUM RARE' : `🌡 ${t}°C${base < 0 ? ' ❄ brrr' : ''}`;
+    reading = Math.random() < (cfg.upgrades?.includes('celsius') ? 0 : 0.08) ? '🌡 MEDIUM RARE' : `🌡 ${t}°C${base < 0 ? ' ❄ brrr' : ''}`;
     if (base < 0) V.sfx.beep(2400, 0.06);
   }
   if (held.kind === 'emf') {
     let lvl = 1;
-    for (const e of snap.emf || []) if (d(e) < 2.5) lvl = Math.max(lvl, e.lvl);
+    const range = cfg.upgrades?.includes('batteries') ? 3.8 : 2.5;
+    for (const e of snap.emf || []) if (d(e) < range) lvl = Math.max(lvl, e.lvl);
     if (g.mode !== 'lurk' && d(g) < 3) lvl = Math.max(lvl, 3);
     reading = `📺 "EMF" ${'▮'.repeat(lvl)}${'▯'.repeat(5 - lvl)} ${lvl}${lvl === 5 ? '  !!!!!' : ''}`;
     if (led) led.material.emissive.setHex(lvl >= 5 ? 0xff2020 : lvl >= 2 ? 0x801010 : 0x000000);
@@ -935,6 +1009,7 @@ function gearTick(now, held, g) {
   if (held.kind === 'ruler') reading = '📏 Click: measure whatever is in front of you.';
   if (held.kind === 'vac') reading = `🌀 Hold click: vacuum. Dial set to: ${snap.journal.type ? TYPES[snap.journal.type].name : '??? (set it in the journal)'}`;
   if (held.kind === 'offering') reading = `Drop it (G) inside the ritual circle in the living room to lure him.`;
+  if (held.kind === 'ipad') reading = '📱 Drop it (G) somewhere in the house to go live. Chat helps. Probably.';
   if (held.kind === 'nametag') { // HELLO my name is: half the letters scratched out
     const n = cfg.ghostName.first;
     reading = `🏷 HELLO my name is: ${snap.nameKnown ? n.toUpperCase() : [...n.toUpperCase()].map((c, i) => (i % 2 ? '#' : c)).join(' ')}`;
@@ -968,7 +1043,7 @@ function updateHud(lvl, loud, down) {
   const d2 = (o) => Math.hypot(o.x - me.x, o.z - me.z);
   if (!down && !ended && mine) {
     const hid = mine.hidden >= 0;
-    const downed = snap.players.find((p) => p.down && p.id !== myId && d2(p) < 1.6);
+    const downed = snap.players.find((p) => p.down && p.id !== myId && p.body && d2(p.body) < 1.6);
     const it = snap.items.find((i) => !i.holder && d2(i) < 1.6);
     const closet = CLOSETS.find((c) => Math.hypot(c.fx - me.x, c.fz - me.z) < 1.1 && !snap.players.some((p) => p.hidden === c.id));
     const door = DOORS.map((d) => [d, d2(d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];

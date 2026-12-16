@@ -1,7 +1,7 @@
 // node test/selftest.mjs — checks the word matching and full rounds of game logic.
 import assert from 'node:assert/strict';
 import { cleanWord, score, saysName, wordEq, PASS, NEAR, tokens, NOUN, ADJ, PLURAL, VERB, FILLERS } from '../src/words.js';
-import { Game, SANITY, QUIET, TYPES, EVIDENCE } from '../src/game.js';
+import { Game, SANITY, QUIET, TYPES, EVIDENCE, DECOR } from '../src/game.js';
 import { PERSONAS, replyKind, boxKind } from '../src/ghostlines.js';
 import { CIRCLE, blocked, lootTiles, SPAWN, DOORS, CLOSETS, FRONT_DOOR, inVan, inHouse, tileAt } from '../src/layout.js';
 
@@ -197,6 +197,7 @@ assert.ok(vg.open.has(fd.id), 'E opens the front door'); vg.use('A'); assert.ok(
 
 // Sanity: drains alone in the dark house, slower with a flashlight in hand, comes back in the van.
 const sg = new Game(6, ['A', 'B']), sa = sg.players.A, sb = sg.players.B;
+sg.type = 'sulker'; sg.nextQuirk = sg.nextAct = sg.nextCall = sg.nextHunt = 1e9; // keep him out of it
 Object.assign(sa, { x: CIRCLE.x, z: CIRCLE.z - 2.5 }); Object.assign(sb, { x: SPAWN.x, z: SPAWN.z });
 sa.sanity = sb.sanity = 50;
 for (let i = 0; i < 100; i++) sg.update(0.1);
@@ -228,5 +229,47 @@ assert.ok(ha.down && ha.hidden === -1, 'loud in a closet: found');
 const vg2 = new Game(8, ['A']); vg2.anger = 80; vg2.players.A.loud = 2; vg2.t = 100;
 for (let i = 0; i < 100; i++) vg2.update(0.1);
 assert.notEqual(vg2.ghost.mode, 'chase', 'he never hunts someone in the van');
+
+// Dale's iPad: streaming while it stands in the house; chat talks; he shows up on camera = a clip.
+const st = new Game(9, ['A']), SA = st.players.A, ipad = st.items.find((i) => i.kind === 'ipad');
+assert.ok(inVan(ipad) && !st.streaming, 'iPad starts in the van, off');
+Object.assign(ipad, { x: CIRCLE.x, z: CIRCLE.z }); Object.assign(SA, { x: CIRCLE.x + 1, z: CIRCLE.z });
+st.nextCall = st.nextHunt = 1e9;
+let chats = 0; for (let i = 0; i < 300; i++) chats += st.update(0.1).filter((e) => e.type === 'chat').length;
+assert.ok(st.streaming && chats >= 2 && st.snapshot().stream >= 3, 'chat while streaming');
+Object.assign(st.ghost, { x: CIRCLE.x, z: CIRCLE.z - 2, mode: 'summoned', until: st.t + 2 }); st.update(0.1);
+assert.equal(st.stream.clips, 1, 'he showed up on stream: a clip');
+assert.ok(st.payout().rows.find((r) => r[0] === 'Viral clips')[1] === 50);
+SA.x = ipad.x; SA.z = ipad.z; st.use('A'); assert.ok(!st.streaming, 'picking it up ends the stream');
+
+// His mom calls: he stops, shows himself, and can be vacuumed anywhere.
+const mc = new Game(10, ['A']), MA = mc.players.A; mc.type = 'clatterer'; mc.journal.type = 'clatterer';
+mc.nextCall = 0; mc.nextHunt = 1e9; mc.update(0.1);
+assert.ok(mc.ghost.mode === 'phone' && mc.ghost.vis, 'on the phone');
+const mvac = mc.items.find((i) => i.kind === 'vac'); mc.give(MA, mvac); Object.assign(MA, { x: mc.ghost.x + 1, z: mc.ghost.z }); mc.vac('A', true);
+for (let i = 0; i < 35 && mc.phase === 'play'; i++) mc.update(0.1);
+assert.equal(mc.phase, 'won', 'vacuumed mid-call');
+
+// Redecorating: each thing once.
+const rd = new Game(12, ['A']); rd.t = 100; const decor = new Set();
+for (let i = 0; i < 200; i++) { rd.ghost.mode = 'lurk'; rd.interact(); for (const e of rd.flush()) if (e.type === 'decor') { assert.ok(!decor.has(e.k)); decor.add(e.k); } }
+assert.equal(decor.size, Object.keys(DECOR).length, 'all redecorations happen eventually, once each');
+
+// Downed: you float around as a petty ghost; teammates revive your body where you fell.
+const pg = new Game(13, ['A', 'B']), PA = pg.players.A, PB = pg.players.B;
+Object.assign(PA, { x: CIRCLE.x, z: CIRCLE.z }); Object.assign(PB, { x: CIRCLE.x + 3, z: CIRCLE.z });
+Object.assign(pg.ghost, { x: PA.x + 0.5, z: PA.z, mode: 'chase', target: 'A', until: pg.t + 5 }); pg.update(0.1);
+assert.ok(PA.down && PA.body, 'caught: body stays');
+pg.move('A', PA.x + 1, PA.z, 0, 0); assert.equal(PA.x, CIRCLE.x + 1, 'petty ghost moves');
+pg.petty('A', 'flick'); assert.ok(pg.flush().some((e) => e.type === 'flick'));
+pg.petty('A', 'moan'); assert.ok(!pg.flush().some((e) => e.type === 'moan'), 'petty cooldown');
+pg.petty('B', 'flick'); assert.ok(!pg.flush().some((e) => e.type === 'flick'), 'the living can\'t do petty stuff');
+Object.assign(PB, { x: PA.body.x + 1, z: PA.body.z }); pg.use('B');
+assert.ok(!PA.down && PA.x === CIRCLE.x, 'revived at the body');
+
+// Garage sale upgrades: unknown keys ignored, the vac upgrade is faster, more flour.
+const ug = new Game(14, ['A'], {}, ['vac', 'flour2', 'hack', 7]);
+assert.deepEqual([...ug.up].sort(), ['flour2', 'vac']); assert.equal(ug.suckTime, 2);
+assert.deepEqual(ug.config().upgrades.sort(), ['flour2', 'vac']);
 
 console.log('selftest ok');

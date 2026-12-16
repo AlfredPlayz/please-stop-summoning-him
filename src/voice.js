@@ -87,6 +87,7 @@ export function setVolumes(v) {
 const VOWELS = [[800, 1200], [400, 2000], [300, 2300], [450, 800], [325, 700]]; // a e i o u formants
 const VOICES = {
   realtor: { base: 210, syl: 0.085, wave: 'sawtooth', spread: 0.35 },
+  mom: { base: 290, syl: 0.1, wave: 'triangle', spread: 0.4, wobble: 4 },
   ghost: { base: 92, syl: 0.17, wave: 'triangle', spread: 0.25, wobble: 6 },
   box: { base: 130, syl: 0.13, wave: 'sawtooth', spread: 0.3 },
 };
@@ -98,7 +99,7 @@ export function speak(text, who, onEnd, at) {
   // The chain: syllables -> character filter -> (positional) -> voice volume.
   const bus = ctx.createGain(); bus.gain.value = 0.5;
   let end = bus;
-  if (who === 'realtor' || who === 'box') { // phone / car radio band
+  if (who === 'realtor' || who === 'box' || who === 'mom') { // phone / car radio band
     const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();
     hp.type = 'highpass'; hp.frequency.value = who === 'box' ? 600 : 450; lp.type = 'lowpass'; lp.frequency.value = who === 'box' ? 2200 : 3200;
     end.connect(hp).connect(lp); end = lp;
@@ -128,7 +129,7 @@ export function speak(text, who, onEnd, at) {
     o.start(t); o.stop(t + len + 0.02);
     t += len + (Math.random() < 0.15 ? 0.09 : 0.012); // little pauses between "words"
   }
-  if (who === 'box' || who === 'realtor') { const s = noise(t - t0 + 0.2), g = ctx.createGain(); g.gain.value = who === 'box' ? 0.08 : 0.025; s.connect(g).connect(end === bus ? bus : voiceBus); s.start(t0); }
+  if (who === 'box' || who === 'realtor' || who === 'mom') { const s = noise(t - t0 + 0.2), g = ctx.createGain(); g.gain.value = who === 'box' ? 0.08 : 0.025; s.connect(g).connect(end === bus ? bus : voiceBus); s.start(t0); }
   const dur = t - t0;
   ttsUntil = Math.max(ttsUntil, performance.now() + dur * 1000 + 600);
   if (onEnd) setTimeout(onEnd, dur * 1000 + 150);
@@ -196,6 +197,14 @@ export const sfx = {
     env(n, t, 0.001, 0.5, 0.07).connect(out); n.start(t);
     const o = ctx.createOscillator(); o.frequency.setValueAtTime(3000, t); o.frequency.exponentialRampToValueAtTime(8000, t + 0.6);
     env(o, t + 0.05, 0.05, 0.03, 0.7).connect(out); o.start(t); o.stop(t + 0.8);
+  },
+  ring(at) { // his flip phone, ringing somewhere in the house
+    const t = ctx.currentTime;
+    for (let i = 0; i < 6; i++) { const o = ctx.createOscillator(), s0 = t + i * 0.18 + Math.floor(i / 2) * 0.5; o.type = 'square'; o.frequency.value = i % 2 ? 1320 : 1760; env(o, s0, 0.005, 0.12, 0.15).connect(placed(at)); o.start(s0); o.stop(s0 + 0.16); }
+  },
+  microwave(at) { // beep beep beep. fish.
+    const t = ctx.currentTime;
+    for (let i = 0; i < 3; i++) { const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = 2000; env(o, t + i * 0.4, 0.005, 0.15, 0.25).connect(placed(at)); o.start(t + i * 0.4); o.stop(t + i * 0.4 + 0.26); }
   },
   doorbell() {
     [784, 622].forEach((hz, i) => {

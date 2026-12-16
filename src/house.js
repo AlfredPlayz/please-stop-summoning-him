@@ -173,7 +173,7 @@ export function buildHouse(scene) {
     scene.add(im);
   }
   // Doorways: wall jambs either side, a header with Dale's room sign on each face.
-  const DW = 1.2, DH = 2.1, side = (T - DW) / 2;
+  const DW = 1.2, DH = 2.1, side = (T - DW) / 2, roomSigns = [];
   for (const d of DOORS) {
     const g = new THREE.Group();
     for (const sx of [-1, 1]) { const j = new THREE.Mesh(new THREE.BoxGeometry(side, WALL_H, T), mat('wallHall')); j.position.set(sx * (DW / 2 + side / 2), WALL_H / 2, 0); g.add(j); }
@@ -181,7 +181,7 @@ export function buildHouse(scene) {
     d.rooms.forEach((room, i) => { // sign on the face toward room i, naming the other room
       const other = d.rooms[1 - i], dir = i === 0 ? -1 : 1;
       const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.42), lam({ map: labelTex([ROOMS[other].toUpperCase(), `(${QUIPS[other]})`], { w: 128, h: 42, bg: '#e8d860', fg: '#3a2a00', font: 11 }) }));
-      sign.position.set(0, DH + 0.3, dir * (T / 2 + 0.01)); if (dir < 0) sign.rotation.y = Math.PI; g.add(sign);
+      sign.position.set(0, DH + 0.3, dir * (T / 2 + 0.01)); if (dir < 0) sign.rotation.y = Math.PI; g.add(sign); roomSigns.push(sign);
     });
     g.position.set(d.x, 0, d.z); if (d.along === 'x') g.rotation.y = Math.PI / 2;
     scene.add(g);
@@ -229,7 +229,7 @@ export function buildHouse(scene) {
     m.rotation.y = Math.atan2(fx, fz); scene.add(m);
   }
   const tv = buildVan(scene, mat);
-  return { symbols, book, tv, sign };
+  return { symbols, book, tv, sign, roomSigns };
 }
 
 function symbolTex(name) {
@@ -282,6 +282,11 @@ export function itemMesh(it) {
       add(new THREE.PlaneGeometry(0.16, 0.08).rotateY(Math.PI), 0xffffff, 0.2, label(['DALE', 'DO NOT USE'], { w: 32, h: 16, bg: '#fff', fg: '#c00', font: 6 })).position.z = -0.171;
       { const hose = add(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6).rotateX(-1.1), 0x1a1a1a, 0.4); hose.position.z = -0.2; }
       add(new THREE.BoxGeometry(0.12, 0.04, 0.06), 0x333333, 0.52).position.z = -0.42; // nozzle
+      return g;
+    case 'ipad': // Dale's cracked iPad gaffer-taped to a selfie stick, red LIVE dot
+      add(new THREE.CylinderGeometry(0.012, 0.012, 0.9, 4), 0x222222, 0.45);
+      add(new THREE.BoxGeometry(0.22, 0.16, 0.015), 0x111111, 0.95);
+      add(new THREE.PlaneGeometry(0.2, 0.14).rotateY(Math.PI), 0xffffff, 0.95, { ...label(['● LIVE', '3 watching'], { bg: '#203048', fg: '#f44', w: 48, h: 32 }), emissive: 0x222222 }).position.z = -0.009;
       return g;
     case 'nametag': // his old HELLO sticker, mostly scratched out
       add(new THREE.PlaneGeometry(0.16, 0.11).rotateX(-Math.PI / 2), 0xffffff, 0.01, { ...label(['HELLO', 'my name is', '~#~X~#~'], { bg: '#f4f4f4', fg: '#c01818' }), side: THREE.DoubleSide, emissive: 0x202020 });
