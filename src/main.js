@@ -819,7 +819,7 @@ function frame(now) {
     } else {
       if (m.parent !== scene) { scene.add(m); m.rotation.set(0, 0, 0); }
       if (h) { m.position.set(h.x - Math.sin(h.ry) * 0.45, 0.9, h.z - Math.cos(h.ry) * 0.45); m.rotation.y = h.ry; }
-      else m.position.set(it.x, it.spot !== null ? 0.05 : 0, it.z);
+      else m.position.set(it.x, it.spot !== null ? 0.05 : inVan(it) ? 0.24 : 0, it.z); // van gear sits on its box, above the raised van floor
     }
   }
 

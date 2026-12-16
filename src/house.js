@@ -251,7 +251,7 @@ export function itemMesh(it) {
     case 'Flashlight': { // chunky, black, held together with duct tape
       const body = add(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 6).rotateX(Math.PI / 2), 0x1a1a1a, 0.06);
       add(new THREE.CylinderGeometry(0.06, 0.045, 0.07, 6).rotateX(Math.PI / 2), 0x2a2a2a, 0.06).position.z = -0.13;
-      add(new THREE.CircleGeometry(0.05, 6), 0xffffcc, 0.06, { emissive: 0x666633 }).position.z = -0.166;
+      add(new THREE.CircleGeometry(0.05, 6).rotateY(Math.PI), 0xffffcc, 0.06, { emissive: 0x666633 }).position.z = -0.166; // lens faces forward
       add(new THREE.CylinderGeometry(0.038, 0.038, 0.05, 6).rotateX(Math.PI / 2), 0x9a9a9a, 0.06).position.z = 0.03; // tape
       void body; break;
     }
