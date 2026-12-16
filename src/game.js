@@ -1,26 +1,41 @@
 // Host-side round state. Pure logic: the host runs it; clients just draw what it sends.
-import { rng, pick, makeGhostName, cleanWord, ADJ, makeWhisper, makeRelay, makeEvict, makeShout, fullName, cap, score, saysName,
-  collectCrewWords, PASS, NEAR, tokens } from './words.js';
-import { CIRCLE, BOOK, SPOTS, SYMBOLS, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS, FRONT_DOOR, CLOSETS, inHouse, inVan,
-  WALKIE_SPOTS, FLASH_SPOTS } from './layout.js';
-import { PERSONAS, fillLine, replyKind } from './ghostlines.js';
+// The round: find evidence with junk gear, pick his type on the van monitor, lure him into the
+// circle with some junk and suck him up with Dale's shop vac. Don't say his name.
+import { rng, pick, makeGhostName, cleanWord, ADJ, fullName, cap, saysName } from './words.js';
+import { CIRCLE, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS, FRONT_DOOR, CLOSETS, inHouse, inVan,
+  WALKIE_SPOTS, FLASH_SPOTS, GEAR_SPOTS, ROOMS } from './layout.js';
+import { PERSONAS, BOX, fillLine, replyKind, boxKind } from './ghostlines.js';
 
 export const OFFERINGS = ['Rubber Duck', 'Casserole', 'Live Laugh Love Sign', 'Garden Gnome', 'Scented Candle', "Realtor's Headshot"];
 export const LEVELS = ['Calm', 'Uneasy', 'Disturbed', 'Hunting', 'You made it worse'];
-// Steps: 0 prep (deeds + offerings), 1 whisper, 2 relay, 3 call him in, 4 evict him, 5 done.
-export const COST = { wrongSpot: 15, loudWhisper: 15, order: 10, photo: 5, mishear: 5, brokeFree: 25 };
 // Saying his name by accident gets worse each time: he shows up, then the lights die, then he chases you.
 export const SUMMON_COST = [15, 20, 25];
-const DECAY = 0.3, HOLD_TIME = 20, CHASE_TIME = 10;
-export const ROUND_TIME = 600;
-export const CALL_PASS = 0.66; // first name + one surname word is enough to call him in
+export const EVIDENCE = {
+  cold: 'Freezing temps (meat thermometer)',
+  emf: 'EMF 5 (TV remote goes nuts)',
+  box: 'Spirit box answers (car radio)',
+  photo: 'Shows up in photos (toy camera)',
+  prints: 'Footprints in flour',
+};
+// Each type has 3 of the 5. foot = footprint size in inches (the ruler's one real use).
+export const TYPES = {
+  moaner: { name: 'The Moaner', ev: ['cold', 'box', 'prints'], foot: 9, tip: 'Moans. Constantly. You can hear him from the hallway.' },
+  peeper: { name: 'The Peeper', ev: ['emf', 'photo', 'prints'], foot: 6, tip: 'Peeks out at you for a second, then gone. Tiny feet.' },
+  sulker: { name: 'The Sulker', ev: ['cold', 'emf', 'box'], tip: 'Barely leaves his room. Hunts less, but longer.' },
+  clatterer: { name: 'The Clatterer', ev: ['emf', 'box', 'photo'], tip: 'Slams doors and throws junk twice as often.' },
+  snacker: { name: 'The Snacker', ev: ['cold', 'photo', 'prints'], foot: 14, tip: 'Always messing with the junk. Huge feet. Loves casserole.' },
+  breather: { name: 'The Breather', ev: ['emf', 'box', 'prints'], foot: 11, tip: 'Heavy breathing on the walkies. Ew.' },
+};
+export const GEAR = [['thermo', 'Meat Thermometer'], ['emf', 'TV Remote "EMF"'], ['box', 'Spirit Box (car radio)'], ['camera', 'Toy Camera'],
+  ['flour', 'Bag of Flour'], ['ruler', 'Ruler'], ['vac', "Dale's Shop Vac"]];
+export const COST = { photo: 2, insult: 5, wrongType: 30 };
+const DECAY = 0.25, CHASE_TIME = 10, SUCK_TIME = 3, LURE_TIME = 25;
+// Sanity: drains in the house (faster alone, in the dark, near him), comes back in the van.
+// Below 50 average, he starts hunting; the lower it gets, the more often.
+export const SANITY = { drain: 0.12, alone: 1.8, dark: 1.5, nearGhost: 1.5, van: 0.9, huntBelow: 50, huntRate: 0.05, huntTime: 15, huntCooldown: 25, grace: 45 };
+export const QUIET = 0.6; // hidden in a closet, he only finds you if you're louder than this (x your normal voice)
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
-// Sanity: drains in the house (faster alone, in the dark, near him), comes back in the van.
-export const SANITY = { drain: 0.12, alone: 1.8, dark: 1.5, nearGhost: 1.5, van: 0.9, huntCooldown: 40, huntTime: 15 };
-export const QUIET = 0.6; // hidden in a closet, he only finds you if you're louder than this (x your normal voice)
-// Offerings are placed by saying this out loud at the symbol, e.g. "moon take the casserole".
-export const offerLine = (symbol, label) => `${symbol} take the ${label}`.toLowerCase();
 
 export class Game {
   // forms: { playerId: { words: [up to 4 free words] } } from Dale's waiver. Re-checked here (trust boundary).
@@ -34,72 +49,59 @@ export class Game {
       const raw = Array.isArray(forms[id]?.words) ? forms[id].words.slice(0, 4) : [];
       this.forms[id] = [...new Set(raw.map(cleanWord).filter(Boolean))];
     }
-    const all = [...new Set(Object.values(this.forms).flat())];
-    // Known adjectives fill adjective slots; every other word is treated as a noun.
-    const waiverAdj = all.filter((w) => ADJ.includes(w));
-    const waiverNouns = all.filter((w) => !ADJ.includes(w));
+    const waiverNouns = [...new Set(Object.values(this.forms).flat())].filter((w) => !ADJ.includes(w));
     this.ghostName = makeGhostName(R, waiverNouns);
-    this.nLines = Math.max(3, playerIds.length);
-    // Ritual words are generated when their page unlocks, so they can echo what the crew said.
-    // Waiver words are in the crew pool from the start, so they show up often.
-    this.crew = { noun: waiverNouns.slice(), adj: waiverAdj.slice() };
-    this.whisper = this.lines = this.evict = null;
-    this.relayIdx = 0; this.relayLast = null;
-    this.whisperDone = new Set();
-    this.deeds = 0;
-    this.nameKnown = false; // the book reveals his first name after the first summon
+    this.type = pick(R, Object.keys(TYPES));
+    const tiles = lootTiles();
+    this.room = pick(R, [...new Set(tiles.map((t) => t.room))]); // his favorite room: where the evidence is
+    this.home = tiles.filter((t) => t.room === this.room);
+    // Thermometer readings per room (°C). His room is freezing only if he's a cold type.
+    this.temps = {};
+    for (const ch of new Set(tiles.map((t) => t.room).concat(['L', 'H']))) this.temps[ch] = 16 + Math.round(R() * 4);
+    this.temps[this.room] = this.has('cold') ? -4 + Math.round(R() * 3) : 7 + Math.round(R() * 3);
+
+    this.nameKnown = false; // the monitor shows his first name after the first slip
     this.anger = 0; this.peakLevel = 0;
-    this.stats = { summons: 0, mishears: [], photos: 0, downs: 0 };
-    this.emergency = null;
+    this.stats = { summons: 0, photos: 0, downs: 0, wrong: 0 };
     this.events = [];
-    this.parrot = [];
     this.players = {};
     for (const id of playerIds) this.addPlayer(id);
 
-    // Loot: two deed halves in different rooms, three offerings spread out.
-    const tiles = lootTiles();
-    const spotFor = (avoidRooms) => {
-      for (let tries = 0; tries < 50; tries++) {
-        const p = pick(R, tiles);
-        if (!avoidRooms.includes(p.room)) return p;
-      }
-      return pick(R, tiles);
-    };
     this.items = [];
-    const used = [];
-    const add = (kind, label, extra = {}) => {
-      const p = spotFor(used); used.push(p.room);
-      if (used.length >= 5) used.length = 0;
-      this.items.push({ id: this.items.length, kind, label, x: p.x + (R() - 0.5), z: p.z + (R() - 0.5), holder: null, spot: null, ...extra });
-    };
-    add('deed', cap(this.ghostName.sur[0]) + '-', { half: 0 });
-    add('deed', '-' + cap(this.ghostName.sur[1]), { half: 1 });
-    const pool = OFFERINGS.slice();
-    this.wanted = []; // wanted[spotIndex] = item id
-    for (let i = 0; i < 3; i++) {
-      const label = pool.splice(Math.floor(R() * pool.length), 1)[0];
-      this.wanted.push(this.items.length);
-      add('offering', label);
-    }
-    // Crew gear in the van: one flashlight and one walkie each (4 of each), in cardboard boxes.
-    for (const [kind, label, spots] of [['flashlight', 'Flashlight', FLASH_SPOTS], ['walkie', 'Walkie-Talkie', WALKIE_SPOTS]])
-      for (const [x, z] of spots) this.items.push({ id: this.items.length, kind, label, x, z, holder: null, spot: null });
-    // Doors: about half the inner ones start open; the front door starts shut.
+    const add = (kind, label, x, z) => this.items.push({ id: this.items.length, kind, label, x, z, holder: null });
+    // Junk to lure him with, and his scratched-out name tag, around the house (not all in one room).
+    const spots = tiles.slice().sort(() => R() - 0.5);
+    const pool = OFFERINGS.slice().sort(() => R() - 0.5);
+    for (let i = 0; i < 3; i++) add('offering', pool[i], spots[i].x + (R() - 0.5), spots[i].z + (R() - 0.5));
+    add('nametag', 'Name Tag', spots[3].x, spots[3].z);
+    // Crew gear in the van.
+    for (const [x, z] of FLASH_SPOTS) add('flashlight', 'Flashlight', x, z);
+    for (const [x, z] of WALKIE_SPOTS) add('walkie', 'Walkie-Talkie', x, z);
+    GEAR.forEach(([kind, label], i) => add(kind, label, ...GEAR_SPOTS[i]));
+
     this.open = new Set(DOORS.filter((d) => d.id !== FRONT_DOOR() && R() < 0.5).map((d) => d.id));
-    this.blackoutUntil = 0; this.nextSanityHunt = 30;
-    this.ghost = { x: 4 * T, z: 4 * T, vis: 0, mode: 'lurk', target: null, until: 0, caller: null };
-    this.nextKnock = 25; this.nextParrot = 20;
+    this.journal = { ev: new Set(), type: null };
+    this.flour = []; // [{x, z, prints}]
+    this.emf = [];   // recent spikes [{x, z, lvl, until}]
+    this.blackoutUntil = 0;
+    this.locked = false; // front door, during hunts
+    this.sign = false; this.pizza = false;
+    this.skipVotes = new Set();
+    const h = pick(R, this.home);
+    this.ghost = { x: h.x, z: h.z, vis: 0, mode: 'lurk', target: null, until: 0, to: null, wander: 0, suck: 0 };
+    this.nextHunt = SANITY.grace; this.nextAct = 20; this.nextQuirk = 12; this.nextLure = 0;
     this.persona = pick(R, Object.keys(PERSONAS)); // a new comedy flavor every house
-    this.nextReply = 0; this.nextTaunt = 0;
+    this.nextReply = 0; this.nextBox = 0;
     this.seen = new Set(); // items someone has had in their flashlight (shown on the minimap)
   }
 
-  // The ghost talks: voice + subtitle on every client.
-  ghostSay(lines, vars) {
-    if (!lines?.length) return;
-    this.emit('ghostSay', { text: fillLine(pick(this.R, lines), vars) });
-  }
+  has(ev) { return TYPES[this.type].ev.includes(ev); }
   get voice() { return PERSONAS[this.persona]; }
+  // The ghost talks back (voice is positional on clients: from x, z).
+  ghostSay(lines, vars = {}, at = this.ghost) {
+    if (!lines?.length) return;
+    this.emit('ghostSay', { text: fillLine(pick(this.R, lines), vars), x: at.x, z: at.z });
+  }
   // Dale reads one player's word out in the intro.
   waiverQuote() {
     const has = Object.keys(this.forms).filter((id) => this.forms[id].length && this.players[id]);
@@ -107,48 +109,30 @@ export class Game {
     const id = pick(this.R, has);
     return { name: this.players[id].name, word: pick(this.R, this.forms[id]) };
   }
-  // Roast someone with their own waiver answers. Only lines whose blanks they filled in.
-  waiverTaunt(p) {
-    const words = this.forms[p.id];
-    if (!words?.length) return false;
-    this.ghostSay(this.voice.waiver, { name: p.name, word: pick(this.R, words) });
-    return true;
-  }
 
   addPlayer(id, name = id, look) {
     const n = Object.keys(this.players).length;
     this.players[id] ??= { id, name, x: SPAWN.x + (n - 1.5) * 0.6, z: SPAWN.z, ry: Math.PI / 2, down: false, loud: 0,
-      inv: [null, null], active: 0, sanity: 100, hidden: -1, radio: false };
+      inv: [null, null], active: 0, sanity: 100, hidden: -1, radio: false, vac: false };
     this.players[id].look = cleanLook(look ?? this.players[id].look, n); // untrusted: clamped
   }
   removePlayer(id) {
     if (this.players[id]) this.dropAll(this.players[id]);
     delete this.players[id];
-    this.whisperDone.delete(id);
+    this.skipVotes.delete(id);
   }
   alive() { return Object.values(this.players).filter((p) => !p.down); }
-  allInCircle() { const a = this.alive(); return a.length > 0 && a.every((p) => dist(p, CIRCLE) <= CIRCLE.r); }
   get level() { return Math.min(4, Math.floor(this.anger / 25)); }
-  get step() {
-    if (this.phase === 'won') return 5;
-    if (this.deeds < 2 || this.wanted.some((id, s) => this.items[id].spot !== s)) return 0;
-    if (!this.whisperDone.size || this.whisperDone.size < this.alive().length) return 1;
-    if (!this.lines || this.relayIdx < this.lines.length) return 2;
-    return this.ghost.mode === 'held' ? 4 : 3;
-  }
-  // Generate each page's words the moment it unlocks.
-  ensureWords() {
-    const s = this.step;
-    if (s >= 1 && !this.whisper) this.whisper = makeWhisper(this.R, this.crew);
-    if (s >= 2 && !this.lines) this.lines = makeRelay(this.R, this.nLines, this.crew);
-    if (s >= 3 && !this.evict) this.evict = makeEvict(this.R, this.crew);
-  }
+  get hunting() { return this.ghost.mode === 'chase'; }
   emit(type, data = {}) { this.events.push({ type, ...data }); }
   msg(text, to) { this.emit('msg', { text, to }); }
   rage(n, why) {
     this.anger = Math.min(100, this.anger + n);
     this.peakLevel = Math.max(this.peakLevel, this.level);
     if (why) this.msg(why);
+  }
+  spike(x, z) { // an "EMF" reading where he just did something
+    this.emf.push({ x, z, lvl: this.has('emf') && this.R() < 0.5 ? 5 : 2 + Math.floor(this.R() * 3), until: this.t + 8 });
   }
 
   // --- inventory: two slots each; the active one is what's in your hand ---
@@ -160,8 +144,8 @@ export class Game {
     p.inv[slot] = it.id; p.active = slot; it.holder = p.id;
     return true;
   }
-  takeFrom(p, it) { p.inv = p.inv.map((id) => (id === it.id ? null : id)); it.holder = null; if (it.kind === 'walkie') p.radio = this.hasKind(p, 'walkie') && p.radio; }
-  dropAll(p) { for (const id of p.inv) if (id != null) Object.assign(this.items[id], { holder: null, x: p.x, z: p.z }); p.inv = [null, null]; p.radio = false; }
+  takeFrom(p, it) { p.inv = p.inv.map((id) => (id === it.id ? null : id)); it.holder = null; p.radio &&= this.hasKind(p, 'walkie'); p.vac &&= this.hasKind(p, 'vac'); }
+  dropAll(p) { for (const id of p.inv) if (id != null) Object.assign(this.items[id], { holder: null, x: p.x, z: p.z }); p.inv = [null, null]; p.radio = p.vac = false; }
 
   // --- player actions ---
   move(id, x, z, ry, loud) {
@@ -172,9 +156,16 @@ export class Game {
     if (Math.hypot(x - p.x, z - p.z) > 3) return; // ignore teleports
     Object.assign(p, { x, z, ry });
   }
+  // Intro: more than half the crew votes to skip Dale's call.
+  skip(id) {
+    if (!this.players[id] || this.skipVotes.has(id)) return;
+    this.skipVotes.add(id);
+    const n = this.skipVotes.size, all = Object.keys(this.players).length;
+    this.emit('skipVotes', { n, need: Math.floor(all / 2) + 1 });
+    if (n * 2 > all) this.emit('skipIntro');
+  }
 
-  // E: whatever makes sense here. Order: leave closet, revive, deed into book, offering hint,
-  // pick up, hide in closet, open/close a door.
+  // E: whatever makes sense here. Order: leave closet, revive, pick up, hide in closet, open/close a door.
   use(id) {
     const p = this.players[id];
     if (!p || p.down || this.phase !== 'play') return;
@@ -185,19 +176,9 @@ export class Game {
     }
     const downed = Object.values(this.players).find((q) => q.down && q.id !== id && dist(p, q) < 1.6);
     if (downed) { downed.down = false; downed.sanity = Math.max(downed.sanity, 30); this.msg(`${p.name} slapped ${downed.name} awake.`); return; }
-    const held = this.activeItem(p);
-    if (held?.kind === 'deed' && dist(p, BOOK) < 2.2) {
-      this.takeFrom(p, held); held.inBook = true; held.x = held.z = -99;
-      this.deeds++;
-      return this.emit('chime');
-    }
-    if (held?.kind === 'offering') {
-      const s = this.freeSpotNear(p);
-      if (s >= 0) return this.msg(`Say it out loud: "${offerLine(SYMBOLS[s], held.label)}"`, id);
-    }
     let best = null, bd = 1.6;
     for (const it of this.items) {
-      if (it.holder || it.inBook || it.spot !== null) continue;
+      if (it.holder) continue;
       const d = dist(p, it);
       if (d < bd) { bd = d; best = it; }
     }
@@ -206,6 +187,7 @@ export class Game {
     if (c) { Object.assign(p, { hidden: c.id, x: c.x, z: c.z }); return this.emit('closet', { id, c: c.id }); }
     const door = DOORS.map((d) => [d, dist(p, d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];
     if (door) {
+      if (door.id === FRONT_DOOR() && this.locked) return this.msg("The front door is locked. Of course it is.", id);
       if (this.open.has(door.id)) this.open.delete(door.id); else this.open.add(door.id);
       this.emit('door', { id: door.id, open: this.open.has(door.id) });
     }
@@ -218,112 +200,82 @@ export class Game {
   }
   slot(id, i) { const p = this.players[id]; if (p && (i === 0 || i === 1)) p.active = i; }
   radio(id, on) { const p = this.players[id]; if (p) p.radio = !!on && !p.down && this.hasKind(p, 'walkie'); }
+  vac(id, on) { const p = this.players[id]; if (p) p.vac = !!on && !p.down && this.activeItem(p)?.kind === 'vac'; }
   // Scare: knock some sanity off everyone in the house (or just one person).
   startle(n, who) { for (const p of who ? [who] : this.alive().filter(inHouse)) p.sanity = Math.max(0, p.sanity - n); }
 
-  freeSpotNear(p) { return SPOTS.findIndex((sp, i) => dist(p, sp) < 1.4 && !this.items.some((it) => it.spot === i)); }
-  placeOffering(p, held, s) {
-    if (this.wanted[s] === held.id) {
-      this.takeFrom(p, held);
-      Object.assign(held, { spot: s, x: SPOTS[s].x, z: SPOTS[s].z });
-      this.emit('chime');
-    } else {
-      const t = pick(this.R, lootTiles());
-      this.takeFrom(p, held);
-      Object.assign(held, { x: t.x, z: t.z });
-      this.emit('throw', { x: p.x, z: p.z });
-      this.rage(COST.wrongSpot, `The ${SYMBOLS[s]} spat out the ${held.label}. It flew somewhere.`);
-      this.ghostSay(this.voice.wrongSpot, { item: held.label.toLowerCase(), symbol: SYMBOLS[s].toLowerCase() });
+  // Left click / F: use the gear in your hand.
+  useGear(id) {
+    const p = this.players[id], it = p && this.activeItem(p);
+    if (!it || p.down || p.hidden >= 0 || this.phase !== 'play') return;
+    if (it.kind === 'camera') return this.photo(p);
+    if (it.kind === 'ruler') return this.measure(p);
+    if (it.kind === 'flour') {
+      if (this.flour.length >= 6) return this.msg('The flour bag is empty. Dale bought the small one.', id);
+      this.flour.push({ x: p.x - Math.sin(p.ry) * 0.9, z: p.z - Math.cos(p.ry) * 0.9, prints: false });
+      return this.emit('flour', { id });
     }
   }
-  // Offer an item by saying it at the symbol. A near-miss just shows what it heard (no anger here).
-  spokenAction(p, text) {
-    const held = [this.activeItem(p), ...p.inv.map((id) => id != null && this.items[id])].find((it) => it?.kind === 'offering');
-    const s = held ? this.freeSpotNear(p) : -1;
-    if (s < 0) return false;
-    const sc = score(text, offerLine(SYMBOLS[s], held.label));
-    if (sc >= PASS) { this.placeOffering(p, held, s); return true; }
-    if (sc >= NEAR) { this.emit('heard', { to: p.id, text }); return true; }
-    return false;
+  // He's in the shot if he's in front of you, close and not behind a wall.
+  inShot(p, maxD) {
+    const g = this.ghost, dx = g.x - p.x, dz = g.z - p.z, d = Math.hypot(dx, dz);
+    if (d > maxD || d < 0.01 || (dx * -Math.sin(p.ry) + dz * -Math.cos(p.ry)) / d < 0.75) return false;
+    for (let k = 0.3; k < d; k += 0.3) if (solid(tileAt(p.x + (dx / d) * k, p.z + (dz / d) * k))) return false;
+    return true;
   }
-
-  photo(id, hit) {
-    if (this.phase !== 'play') return;
+  photo(p) {
     this.rage(COST.photo);
-    this.emit('flash', { id });
-    if (hit && this.stats.photos < 3) { this.stats.photos++; this.msg('Evidence captured. Payout +$100.', id); }
+    this.emit('flash', { id: p.id });
+    if (this.ghost.vis && this.inShot(p, 9)) {
+      if (this.stats.photos < 3) this.stats.photos++;
+      return this.msg('Got him on camera. Blurry, but that\'s him. +$100', p.id);
+    }
+    if (this.has('photo') && this.inShot(p, 6)) return this.emit('photoGhost', { to: p.id }); // a smudge with a face
+    this.msg(pick(this.R, ['Photo of: a wall.', 'Photo of: your thumb.', 'Photo of: nothing. Very artistic.', 'The toy camera says CHEESE! out loud.']), p.id);
   }
+  measure(p) {
+    const fp = this.flour.find((f) => f.prints && dist(f, p) < 1.6);
+    const say = (t) => this.msg(`📏 ${t}`, p.id);
+    if (fp) return say(`Footprint: ${TYPES[this.type].foot} in. ${TYPES[this.type].foot > 10 ? 'Big fella.' : 'Dainty.'}`);
+    const mate = this.alive().find((q) => q !== p && dist(q, p) < 2);
+    if (this.ghost.vis && dist(this.ghost, p) < 4) return say('Ghost: unmeasurable. He keeps floating. Rude.');
+    if (mate) return say(`${mate.name}: 5'11". They said 6'. Liar.`);
+    if (DOORS.some((d) => dist(d, p) < 2)) return say('Door: exactly 1 door tall. Checks out.');
+    if (inVan(p)) return say('Van: too long to parallel park. Proven.');
+    say(pick(this.R, ['This ruler is 11 inches. Someone snapped an inch off.', 'Floor: yep, that\'s floor.', 'Your own hand: 7 in. Ok.', 'Wall: tall. Science.', 'Air: 0 in. Hm.']));
+  }
+  // The van monitor's journal: anyone in the van can tick evidence and pick his type.
+  journalEv(id, k, on) { const p = this.players[id]; if (p && inVan(p) && EVIDENCE[k]) on ? this.journal.ev.add(k) : this.journal.ev.delete(k); }
+  journalType(id, k) { const p = this.players[id]; if (p && inVan(p) && (k === null || TYPES[k])) this.journal.type = k; }
 
   // What a player said, as recognized on their own machine. vol: 'whisper' | 'normal' | 'shout'.
   say(id, text, vol) {
     const p = this.players[id];
-    if (!p || this.phase !== 'play') return;
-    this.ensureWords();
-    collectCrewWords(text, this.crew);
-    if (tokens(text).length >= 3) { this.parrot.push(text); if (this.parrot.length > 12) this.parrot.shift(); }
-
-    // Emergency: everyone shouts the line.
-    if (this.emergency && score(text, this.emergency.line) >= PASS) {
-      if (vol === 'shout') { this.emergency.done.add(id); this.msg(`${p.name}: LOUD ENOUGH.`); }
-      else this.msg(`${p.name}: louder.`, id);
-      return;
-    }
-
-    const step = this.step;
-    // Step 3 is the one time you say his name on purpose: his full name, with everyone in the circle.
-    if (step === 3 && !p.down && score(text, fullName(this.ghostName)) >= CALL_PASS) {
-      if (this.allInCircle()) return this.callIn(p);
-      this.msg('Not everyone was in the circle. He came anyway, just not where you wanted.');
-      return this.summon(p);
-    }
-    const slipped = !p.down && step !== 4 && saysName(text, this.ghostName.first);
-    if (slipped) this.summon(p);
-    if (!p.down && this.spokenAction(p, text)) return;
-
-    if (step === 1) {
-      const s = score(text, this.whisper.text);
-      if (s >= PASS) {
-        if (dist(p, CIRCLE) > CIRCLE.r) return this.msg('You have to stand in the circle.', id);
-        if (vol !== 'whisper') { this.ghostSay(this.voice.loudWhisper); return this.rage(COST.loudWhisper, `${p.name} whispered at full volume. He heard that.`); }
-        this.whisperDone.add(id);
-        this.msg(`${p.name} whispered it right.`);
-        if (this.step === 2) { this.ensureWords(); this.emit('chime'); }
-        return;
-      }
-      if (s >= NEAR) return this.mishear(p, text);
-    }
-    if (step === 2) {
-      const want = this.lines[this.relayIdx].text;
-      const s = score(text, want);
-      if (s >= PASS) {
-        if (this.alive().length > 1 && this.relayLast === id) return this.rage(COST.order, `${p.name} said two lines in a row. Pass it on.`);
-        this.relayIdx++; this.relayLast = id;
-        this.emit('chime');
-        if (this.step === 3) this.ensureWords();
-        return;
-      }
-      for (let i = this.relayIdx + 1; i < this.lines.length; i++)
-        if (score(text, this.lines[i].text) >= PASS) return this.rage(COST.order, `${p.name} skipped ahead. Line ${this.relayIdx + 1} comes first.`);
-      if (s >= NEAR) return this.mishear(p, text);
-    }
-    if (step === 4) {
-      const s = score(text, this.evict.text);
-      if (s >= PASS) return this.win();
-      if (s >= NEAR) return this.mishear(p, text);
-    }
-
-    // Not ritual talk: he might answer it.
-    const kind = !slipped && this.t >= this.nextReply && replyKind(text);
+    if (!p || p.down || this.phase !== 'play') return;
+    if (saysName(text, this.ghostName.first)) return this.summon(p);
+    if (this.activeItem(p)?.kind === 'box' && this.spiritBox(p, text)) return;
+    const kind = this.t >= this.nextReply && replyKind(text);
     if (kind) { this.nextReply = this.t + 6; this.ghostSay(this.voice.replies[kind]); }
   }
-
-  mishear(p, text) {
-    this.stats.mishears.push(text);
-    this.emit('heard', { to: p.id, text });
-    this.rage(COST.mishear);
+  // The car radio "spirit box". Simple questions only. Answers if he's a box type and close.
+  spiritBox(p, text) {
+    const k = boxKind(text);
+    if (!k || this.t < this.nextBox) return false;
+    this.nextBox = this.t + 3;
+    const close = dist(p, this.ghost) < 8 || tileAt(p.x, p.z) === this.room;
+    if (!this.has('box') || !close || !inHouse(p) || this.R() < 0.25) { this.emit('box', { x: p.x, z: p.z, ok: false }); return true; }
+    if (k === 'insult') { this.rage(COST.insult); const d = DOORS.find((d) => dist(d, p) < 8); if (d) { this.open.delete(d.id); this.emit('door', { id: d.id, open: false, slam: true }); } }
+    if (k === 'name') { // the gear says it for you. That counts.
+      this.emit('box', { x: p.x, z: p.z, ok: true, text: `${this.ghostName.first}... ${this.ghostName.first}!` });
+      this.msg('The spirit box said his name. Out loud. That counts, apparently.');
+      this.summon(p);
+      return true;
+    }
+    this.emit('box', { x: p.x, z: p.z, ok: true, text: fillLine(pick(this.R, BOX[k]), { room: ROOMS[this.room].toLowerCase() }) });
+    return true;
   }
 
-  // Said his name by accident. Each slip in a round is worse than the last.
+  // Said his name (or the gear did). Each slip in a round is worse than the last.
   summon(p) {
     const n = Math.min(3, ++this.stats.summons);
     const first = !this.nameKnown;
@@ -335,21 +287,29 @@ export class Game {
     this.startle(12, p);
     for (const q of this.alive()) if (q !== p && inHouse(q) && dist(q, p) < 8) this.startle(6, q);
     if (n === 2) { this.blackoutUntil = this.t + 6; this.startle(8); }
-    if (n === 3) {
-      const tiles = lootTiles().filter((tl) => dist(tl, p) > 8);
-      const far = tiles.length ? pick(this.R, tiles) : g;
-      Object.assign(g, { mode: 'chase', target: p.id, until: this.t + CHASE_TIME, x: far.x, z: far.z });
-    }
+    if (n === 3 && !this.hunting) this.startHunt(p, CHASE_TIME);
+    // He answers from wherever he is now; the second slip he whispers right next to you.
+    const at = n === 2 ? p : g;
     this.emit('summon', { id: p.id, name: p.name, word: this.ghostName.first, first, n,
-      text: fillLine(pick(this.R, this.voice.summon[n - 1]), { name: p.name }) });
+      text: fillLine(pick(this.R, this.voice.summon[n - 1]), { name: p.name }), x: at.x, z: at.z });
   }
 
-  callIn(p) {
-    Object.assign(this.ghost, { mode: 'held', x: CIRCLE.x, z: CIRCLE.z, until: this.t + HOLD_TIME, caller: p.id });
-    this.ensureWords();
-    this.emit('called', { name: p.name });
-    this.ghostSay(this.voice.called);
-    this.msg(`${p.name} called him in. He's in the circle. Read the last line, fast.`);
+  // A hunt: he shows up away from the target and comes for them. The front door locks.
+  startHunt(target, time = SANITY.huntTime) {
+    const g = this.ghost;
+    const far = lootTiles().filter((tl) => dist(tl, target) > 8);
+    const f = far.length ? pick(this.R, far) : g;
+    Object.assign(g, { mode: 'chase', target: target.id, until: this.t + time, x: f.x, z: f.z, suck: 0 });
+    const front = FRONT_DOOR();
+    if (this.open.has(front)) { this.open.delete(front); this.emit('door', { id: front, open: false, slam: true }); }
+    this.locked = true;
+    this.emit('hunt'); this.startle(8);
+  }
+  endHunt() {
+    Object.assign(this.ghost, { mode: 'lurk', target: null });
+    this.locked = false;
+    this.nextHunt = this.t + SANITY.huntCooldown;
+    this.emit('huntOver');
   }
 
   win() {
@@ -361,11 +321,12 @@ export class Game {
   lose(why, reason) { this.phase = 'lost'; this.why = why; this.emit('lost', { why, reason }); }
 
   payout() {
-    const time = Math.max(0, Math.round((ROUND_TIME - this.t) * 0.5));
+    const won = this.phase === 'won';
     const rows = [
-      ['Eviction fee', this.phase === 'won' ? 300 : 0],
+      ['Eviction fee', won ? 300 : 0],
       ['Ghost photos', this.stats.photos * 100],
-      ['Speed bonus', this.phase === 'won' ? time : 0],
+      ['Speed bonus', won ? Math.max(0, Math.round((900 - this.t) * 0.4)) : 0],
+      ['Wrong ghost type', -this.stats.wrong * 75],
       ['Property damage', -this.peakLevel * 50],
     ];
     return { rows, total: Math.max(0, rows.reduce((a, r) => a + r[1], 0)) };
@@ -375,118 +336,158 @@ export class Game {
   update(dt) {
     if (this.phase !== 'play') return this.flush();
     this.t += dt;
-    this.ensureWords();
-    const lvl = this.level, g = this.ghost, R = this.R;
-    this.anger = Math.max(0, this.anger - DECAY * dt); // after reading the level, so 100 can trigger the emergency
-
-    // Level 2: knock a placed offering off its symbol; parrot what someone said earlier.
-    if (lvl >= 2 && this.t > this.nextKnock && this.step === 0) {
-      this.nextKnock = this.t + 40 + R() * 10;
-      const placed = this.items.filter((it) => it.spot !== null);
-      if (placed.length) {
-        const it = pick(R, placed), tile = pick(R, lootTiles());
-        Object.assign(it, { spot: null, x: tile.x, z: tile.z });
-        this.emit('knock', { x: CIRCLE.x, z: CIRCLE.z });
-      }
-    }
-    if (lvl >= 2 && this.parrot.length && this.t > this.nextParrot) {
-      this.nextParrot = this.t + 18 + R() * 10;
-      this.emit('parrot', { text: pick(R, this.parrot) });
-    }
-
-    // Level 4: emergency shout.
-    if (lvl >= 4 && !this.emergency && g.mode !== 'held') {
-      this.emergency = { line: makeShout(R), until: this.t + 20, done: new Set() };
-      this.emit('emergency', { line: this.emergency.line });
-    }
-    if (this.emergency) {
-      const need = this.alive();
-      if (need.length && need.every((p) => this.emergency.done.has(p.id))) {
-        this.emergency = null; this.anger = 60;
-        this.msg('He backed off. For now.');
-      } else if (this.t > this.emergency.until) {
-        for (const p of Object.values(this.players)) p.down = true;
-        this.emergency = null;
-      }
-    }
-
-    // Ghost.
+    const lvl = this.level, g = this.ghost, R = this.R, ty = TYPES[this.type];
+    this.anger = Math.max(0, this.anger - DECAY * dt);
+    this.emf = this.emf.filter((e) => e.until > this.t);
     const alive = this.alive();
-    if (g.mode === 'held' && this.t > g.until) {
-      const caller = this.players[g.caller];
-      this.rage(COST.brokeFree, 'Too slow. He broke out of the circle. Call him in again.');
-      // Reappear a few rooms away first: chasing from inside the circle would down the caller instantly.
-      const far = lootTiles().filter((tl) => dist(tl, CIRCLE) > 10);
-      const f = far.length ? pick(R, far) : g;
-      Object.assign(g, { mode: 'chase', target: caller && !caller.down ? caller.id : alive[0]?.id, until: this.t + CHASE_TIME, x: f.x, z: f.z });
-      this.emit('broke');
-      this.ghostSay(this.voice.broke);
+    // He only goes after people inside the house, and can't find you in a closet unless you're loud.
+    const findable = (q) => !q.down && inHouse(q) && (q.hidden < 0 || q.loud > QUIET);
+    const prey = alive.filter(findable);
+    const lowest = (list) => list.reduce((a, b) => (b.sanity < a.sanity ? b : a));
+
+    // Too angry: an instant hunt, then he simmers down a bit.
+    if (lvl >= 4 && !this.hunting && prey.length) { this.startHunt(lowest(prey)); this.anger = 70; this.msg('You made it worse.'); }
+    // Sanity hunts: the lower the crew's average sanity, the more likely each second.
+    if (!this.hunting && g.mode !== 'lured' && this.t > this.nextHunt && prey.length && alive.length) {
+      const avg = alive.reduce((a, q) => a + q.sanity, 0) / alive.length;
+      const rate = Math.max(0, (SANITY.huntBelow - avg) / SANITY.huntBelow) * SANITY.huntRate * (this.type === 'sulker' ? 0.5 : 1) + (lvl >= 3 ? 0.03 : 0);
+      if (R() < rate * dt) this.startHunt(lowest(prey), this.type === 'sulker' ? 22 : SANITY.huntTime);
     }
-    if (g.mode === 'held') {
-      g.x = CIRCLE.x; g.z = CIRCLE.z;
-    } else {
-      // He only goes after people inside the house, and can't find you in a closet unless you're loud.
-      const findable = (q) => !q.down && inHouse(q) && (q.hidden < 0 || q.loud > QUIET);
-      const prey = alive.filter(findable);
-      // Someone ran out of sanity: he hunts the most rattled person in the house.
-      const broken = prey.filter((q) => q.sanity <= 0);
-      if (broken.length && g.mode !== 'chase' && g.mode !== 'hunt' && this.t > this.nextSanityHunt) {
-        const victim = broken.reduce((a, b) => (b.sanity < a.sanity ? b : a));
-        const tiles = lootTiles().filter((tl) => dist(tl, victim) > 8);
-        const far = tiles.length ? pick(R, tiles) : g;
-        Object.assign(g, { mode: 'chase', target: victim.id, until: this.t + SANITY.huntTime, x: far.x, z: far.z });
-        this.nextSanityHunt = this.t + SANITY.huntCooldown;
-        this.emit('hunt'); this.startle(8);
-        this.msg(`${victim.name} is losing it. He can smell it.`);
+
+    if (g.mode === 'chase') {
+      let target = this.players[g.target];
+      if (!target || !findable(target)) {
+        if (target && !target.down) this.msg(target.hidden >= 0 ? `He lost ${target.name}. Stay quiet in there.` : `${target.name} made it out. He won't leave the house.`);
+        target = prey.length ? lowest(prey) : null;
+        g.target = target?.id ?? null;
       }
-      let target;
-      const chased = this.players[g.target];
-      if (g.mode === 'chase' && this.t < g.until && chased && findable(chased)) target = chased;
-      else if (lvl >= 3 && prey.length) target = prey.reduce((a, b) => (b.loud > a.loud + 0.05 ? b : a.loud > b.loud + 0.05 ? a : dist(b, g) < dist(a, g) ? b : a));
-      if (g.mode === 'chase' && chased && !findable(chased) && this.t < g.until && !chased.down)
-        this.msg(chased.hidden >= 0 ? `He lost ${chased.name}. Stay quiet in there.` : `${chased.name} made it out. He won't leave the house.`);
-      if (target) {
-        if (g.mode !== 'chase' && g.mode !== 'hunt') { this.emit('hunt'); this.startle(8); }
-        if (g.mode !== 'chase' || this.t >= g.until) g.mode = 'hunt';
-        g.target = target.id;
+      if (this.t > g.until || !target) this.endHunt();
+      else {
         const d = Math.max(0.001, dist(g, target)), sp = 2.1 + Math.max(0, lvl - 3) * 0.6;
-        if (this.t > this.nextTaunt) { this.nextTaunt = this.t + 5 + R() * 3; if (R() >= 0.4 || !this.waiverTaunt(target)) this.ghostSay(this.voice.chase); }
         g.x += (target.x - g.x) / d * Math.min(d, sp * dt);
         g.z += (target.z - g.z) / d * Math.min(d, sp * dt);
         if (d < 0.8) {
           if (target.hidden >= 0) { const c = CLOSETS[target.hidden]; Object.assign(target, { hidden: -1, x: c.fx, z: c.fz }); this.emit('closet', { id: target.id, c: c.id, out: true }); }
           target.down = true; this.stats.downs++;
           this.dropAll(target);
-          this.anger = Math.max(0, this.anger - 15);
           this.msg(`${target.name} got got.`);
           this.ghostSay(this.voice.caught);
-          const far = pick(R, lootTiles());
-          Object.assign(g, { x: far.x, z: far.z, mode: 'lurk' });
+          this.endHunt();
+          const h = pick(R, this.home); Object.assign(g, { x: h.x, z: h.z });
         }
-      } else if (g.mode === 'hunt' || g.mode === 'chase' || (g.mode === 'summoned' && this.t > g.until)) g.mode = 'lurk';
+      }
+    } else if (g.mode === 'summoned' && this.t > g.until) g.mode = 'lurk';
+    else if (g.mode === 'peek' && this.t > g.until) g.mode = 'lurk';
+
+    // Lure: junk dropped in the circle. He can't resist; he comes and sniffs it for a while.
+    const bait = this.items.find((it) => it.kind === 'offering' && !it.holder && dist(it, CIRCLE) < CIRCLE.r);
+    if (bait && g.mode === 'lurk' && this.t > this.nextLure) { Object.assign(g, { mode: 'lured', until: 0, bait: bait.id }); this.msg(`Something wants the ${bait.label.toLowerCase()}.`); }
+    if (g.mode === 'lured') {
+      const it = this.items[g.bait];
+      if (it.holder || dist(it, CIRCLE) >= CIRCLE.r) { g.mode = 'lurk'; g.suck = 0; }
+      else if (!g.until) { // on his way
+        const d = Math.max(0.001, dist(g, CIRCLE));
+        g.x += (CIRCLE.x - g.x) / d * Math.min(d, 1.6 * dt); g.z += (CIRCLE.z - g.z) / d * Math.min(d, 1.6 * dt);
+        if (d < 0.5) { g.until = this.t + LURE_TIME; this.emit('lured'); }
+      } else if (this.t > g.until) { // bored: yeets the junk
+        const tl = pick(R, lootTiles());
+        Object.assign(it, { x: tl.x, z: tl.z });
+        this.emit('throw', { x: g.x, z: g.z }); this.spike(g.x, g.z);
+        this.msg(`He got bored and threw the ${it.label.toLowerCase()} across the house.`);
+        g.mode = 'lurk'; g.suck = 0; this.nextLure = this.t + 20;
+      }
     }
-    g.vis = g.mode === 'lurk' ? 0 : 1;
+    // Shop vac: hold it on him while he's in the circle.
+    const sucking = g.mode === 'lured' && g.until && alive.some((p) => p.vac && this.activeItem(p)?.kind === 'vac' && dist(p, g) < 3.5);
+    g.suck = sucking ? g.suck + dt : Math.max(0, g.suck - dt);
+    if (sucking && !this.journal.type) { g.suck = 0; if (this.t > (this.nextNag || 0)) { this.nextNag = this.t + 4; this.msg('The vac has a dial with ghost types on it. Pick his type on the van monitor first.'); } }
+    if (g.suck >= SUCK_TIME) {
+      if (this.journal.type === this.type) return this.win(), this.flush();
+      // Wrong setting: the vac coughs him back out, angrier, and he goes straight for whoever was holding it.
+      const vacer = alive.find((p) => p.vac) || prey[0];
+      const picked = TYPES[this.journal.type].name;
+      this.stats.wrong++; this.journal.type = null; g.suck = 0; g.mode = 'lurk';
+      this.rage(COST.wrongType, `Wrong setting. The vac coughed him back out. He's not ${picked}.`);
+      this.ghostSay(this.voice.wrongVac);
+      this.emit('spat');
+      if (vacer) this.startHunt(vacer, SANITY.huntTime);
+    }
+
+    // Wandering around his favorite room, now and then somewhere else. Invisible.
+    if (g.mode === 'lurk') {
+      if (!g.to || this.t > g.wander) {
+        g.wander = this.t + 4 + R() * 5;
+        const flourHome = this.flour.filter((f) => tileAt(f.x, f.z) === this.room);
+        const roam = this.type === 'sulker' ? 0.03 : 0.2;
+        g.to = flourHome.length && R() < 0.35 ? pick(R, flourHome) : R() < roam ? pick(R, lootTiles()) : pick(R, this.home);
+      }
+      const d = Math.max(0.001, dist(g, g.to));
+      g.x += (g.to.x - g.x) / d * Math.min(d, 0.9 * dt); g.z += (g.to.z - g.z) / d * Math.min(d, 0.9 * dt);
+    }
+    // Footprints in flour he floats through (he has feet, apparently).
+    if (this.has('prints')) for (const f of this.flour) if (!f.prints && dist(f, g) < 0.9) { f.prints = true; this.emit('prints', { x: f.x, z: f.z }); }
+
+    // He messes with the sale: slams doors, throws junk, knocks the sign over, orders pizza.
+    if (g.mode === 'lurk' && this.t > this.nextAct) {
+      this.nextAct = this.t + (18 + R() * 17) / (this.type === 'clatterer' ? 2 : 1);
+      this.interact();
+    }
+    // Type quirks you can notice.
+    if (this.t > this.nextQuirk) {
+      this.nextQuirk = this.t + 10 + R() * 10;
+      if (this.type === 'moaner') this.emit('moan', { x: g.x, z: g.z });
+      if (this.type === 'peeper' && g.mode === 'lurk') {
+        const q = prey.find((q) => dist(q, g) < 10);
+        if (q && R() < 0.5) { Object.assign(g, { mode: 'peek', until: this.t + 1.4 }); this.startle(4, q); }
+      }
+      if (this.type === 'breather' && alive.some((p) => p.radio)) this.emit('breath');
+    }
+
+    g.vis = g.mode === 'lurk' || (g.mode === 'lured' && !g.until) ? 0 : 1;
     this.spot();
 
     // Sanity.
     for (const p of alive) {
       if (inVan(p)) { p.sanity = Math.min(100, p.sanity + SANITY.van * dt); continue; }
       if (!inHouse(p)) continue;
-      const alone = !alive.some((q) => q !== p && dist(q, p) < 4);
+      const near = alive.some((q) => q !== p && dist(q, p) < 4);
       const lit = this.activeItem(p)?.kind === 'flashlight' && this.t > this.blackoutUntil;
-      let d = SANITY.drain * (alone ? SANITY.alone : 1) * (lit ? 1 : SANITY.dark) * (1 + lvl * 0.25);
+      let d = SANITY.drain * (near ? 1 : SANITY.alone) * (lit ? 1 : SANITY.dark) * (1 + lvl * 0.25);
       if (g.vis && dist(g, p) < 6) d += SANITY.nearGhost;
       p.sanity = Math.max(0, p.sanity - d * dt);
     }
 
-    if (Object.keys(this.players).length && !alive.length) this.lose('Everyone got got.');
-    if (this.t > ROUND_TIME) this.lose('Ding dong. The buyers walked in. He was in the kitchen, making eye contact.', 'buyers');
+    if (Object.keys(this.players).length && !alive.length) this.lose('Everyone got got. Dale is not paying for this.');
     return this.flush();
   }
+
+  interact() {
+    const g = this.ghost, R = this.R;
+    const roll = R();
+    if (!this.pizza && this.t > 60 && roll < 0.12) {
+      this.pizza = true; this.emit('pizza'); this.spike(DOORS[FRONT_DOOR()].x, DOORS[FRONT_DOOR()].z);
+      return;
+    }
+    if (!this.sign && roll < 0.24) { this.sign = true; this.emit('sign'); return; }
+    const junk = this.items.filter((it) => !it.holder && inHouse(it) && dist(it, g) < 6 && !(it.kind === 'offering' && dist(it, CIRCLE) < CIRCLE.r));
+    if (junk.length && (roll < 0.6 || this.type === 'snacker')) {
+      const it = junk.find((j) => this.type === 'snacker' && j.label === 'Casserole') || pick(R, junk);
+      const a = R() * Math.PI * 2, nx = it.x + Math.cos(a) * 1.5, nz = it.z + Math.sin(a) * 1.5;
+      if (!solid(tileAt(nx, nz))) Object.assign(it, { x: nx, z: nz });
+      this.emit('throw', { x: it.x, z: it.z }); this.spike(it.x, it.z);
+      return;
+    }
+    const d = DOORS.filter((d) => d.id !== FRONT_DOOR() && dist(d, g) < 8)[0];
+    if (d) {
+      if (this.open.has(d.id)) this.open.delete(d.id); else this.open.add(d.id);
+      this.emit('door', { id: d.id, open: this.open.has(d.id), slam: true }); this.spike(d.x, d.z);
+    }
+  }
+
   // Mark items that are in someone's flashlight: close, in front of them, no wall between.
   spot() {
     for (const p of this.alive()) for (const it of this.items) {
-      if (this.seen.has(it.id) || it.inBook) continue;
+      if (this.seen.has(it.id)) continue;
       const dx = it.x - p.x, dz = it.z - p.z, d = Math.hypot(dx, dz);
       if (d > 7) continue;
       const fx = -Math.sin(p.ry), fz = -Math.cos(p.ry);
@@ -502,27 +503,24 @@ export class Game {
   snapshot() {
     const g = this.ghost;
     return {
-      t: Math.round(this.t * 10) / 10, phase: this.phase, anger: Math.round(this.anger), step: this.step,
-      deeds: this.deeds, nameKnown: this.nameKnown, relayIdx: this.relayIdx, whisperDone: [...this.whisperDone],
-      whisper: this.whisper?.text, lines: this.lines?.map((l) => l.text), evict: this.evict?.text,
-      crewWords: [this.whisper, ...(this.lines || []), this.evict].flatMap((l) => l?.fromCrew || []),
-      held: g.mode === 'held' ? Math.ceil(g.until - this.t) : 0, seen: [...this.seen],
-      emergency: this.emergency && { line: this.emergency.line, left: Math.ceil(this.emergency.until - this.t), done: [...this.emergency.done] },
-      ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode },
-      doors: [...this.open], blackout: this.t < this.blackoutUntil,
-      players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, sanity: Math.round(p.sanity),
+      t: Math.round(this.t * 10) / 10, phase: this.phase, anger: Math.round(this.anger), nameKnown: this.nameKnown,
+      seen: [...this.seen], ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode, suck: +(g.suck / SUCK_TIME).toFixed(2) },
+      doors: [...this.open], locked: this.locked, blackout: this.t < this.blackoutUntil, sign: this.sign,
+      journal: { ev: [...this.journal.ev], type: this.journal.type },
+      flour: this.flour.map((f) => ({ x: +f.x.toFixed(2), z: +f.z.toFixed(2), prints: f.prints })),
+      emf: this.emf.map((e) => ({ x: +e.x.toFixed(1), z: +e.z.toFixed(1), lvl: e.lvl })),
+      players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, sanity: Math.round(p.sanity), vac: p.vac,
         inv: p.inv, active: p.active, hidden: p.hidden, radio: p.radio, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down })),
-      items: this.items.map((it) => ({ id: it.id, holder: it.holder, spot: it.spot, inBook: !!it.inBook, x: +it.x.toFixed(2), z: +it.z.toFixed(2) })),
+      items: this.items.map((it) => ({ id: it.id, holder: it.holder, x: +it.x.toFixed(2), z: +it.z.toFixed(2) })),
     };
   }
   // Sent once per round: everything that doesn't change.
   config() {
     return {
-      seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName),
+      seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName), temps: this.temps,
       waiverQuote: this.waiverQuote(),
       crew: Object.values(this.players).map((p) => ({ name: p.name, look: p.look })),
-      wanted: this.wanted, items: this.items.map(({ id, kind, label, half }) => ({ id, kind, label, half })),
+      items: this.items.map(({ id, kind, label }) => ({ id, kind, label })),
     };
   }
 }
-

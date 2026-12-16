@@ -1,5 +1,5 @@
 // The ghost's personalities: one is picked per house. Pure data.
-// {name} = whoever triggered it, {item} / {symbol} = offering mix-ups.
+// {name} = whoever triggered it. He only talks back (slips, things you say, catching you, the vac), never at random.
 // Keep every line punch-up, never punch-down: no slurs, no jokes at anyone's identity.
 
 // Things players say that the ghost answers. Checked in order; first match wins.
@@ -18,20 +18,14 @@ export const TRIGGERS = [
 
 export const PERSONAS = {
   genz: {
-    // Uses a word the target wrote on Dale's waiver ({word}).
-    waiver: ['{name} wrote "{word}" on the waiver. why. explain.', '"{word}" ahh crew 💀', 'not {name} thinking "{word}" was gonna save them', '{name} really said "{word}" with their whole chest'],
+    wrongVac: ['nah that\'s not me bestie 💀', 'wrong ghost. embarrassing.', 'did you even read the journal'],
     summon: [
       ['bro said my name 💀', '{name} really said it. bold.', 'you rang? 💅', 'say it again. i dare you.'],
       ['{name} said it AGAIN. lights off. no thoughts.', 'twice?? down bad fr', 'ok now the lights are going. that\'s on you.'],
       ['three times?? it\'s giving death wish', 'ok {name}. you\'re done. run.', '{name} is so cooked'],
     ],
-    chase: ['yo who are we running from', 'run bestie run', 'no because why are you running', 'skill issue', 'you\'re actually so slow', 'this is cardio for you honestly'],
     caught: ['caught in 4k', 'and that\'s on period', 'ratio'],
-    called: ['ok ok i\'m here. what\'s the tea', 'you guys are so dramatic. hi.', 'this circle is giving cult'],
-    broke: ['lol bye', 'y\'all took way too long', 'i got bored. byeee'],
     evicted: ['this is so cringe. i was leaving anyway', 'fine. this house is mid anyway', 'unsubscribing from this house', 'ok but who\'s gonna haunt it now. exactly.'],
-    wrongSpot: ['the {item}?? on the {symbol}?? not giving', 'the {item} on the {symbol} is a choice', 'be so serious. the {item}?'],
-    loudWhisper: ['bestie that was not a whisper', 'whisper means quiet. are you ok', 'the neighbors heard that'],
     replies: {
       dontKill: ['no promises bestie', 'that\'s not up to me. it\'s up to vibes'],
       myMan: ['ayo?? your MAN? 👀 say less', 'ayo. we love a supportive king'],
@@ -46,20 +40,14 @@ export const PERSONAS = {
     },
   },
   boomer: {
-    // Uses a word the target wrote on Dale's waiver ({word}).
-    waiver: ['"{word}"? What kind of word is "{word}", {name}?', 'In my day we didn\'t write "{word}" on legal documents, {name}.', '{name}! "{word}"! Your parents must be so proud.'],
+    wrongVac: ['That\'s not my name, that\'s my neighbor!', 'Read the manual, son!'],
     summon: [
       ['WHO IS THIS. HOW DID YOU GET THIS NUMBER', 'Is this {name} from the bank?', 'Speak up! I can\'t hear you over the furnace!'],
       ['{name}, turn those lights off. You think I\'m made of money?', 'Back in my day we didn\'t SAY names.'],
       ['That\'s it, {name}. I\'m calling your mother.', 'Now you\'ve done it, {name}.'],
     ],
-    chase: ['Stop running in the house!', 'Walk it off!', 'I ran uphill both ways at your age!', 'Get off my lawn! You\'re ON my lawn!'],
     caught: ['That\'s what you get.', 'Should\'ve worn sensible shoes.'],
-    called: ['Alright, what\'s all this then.', 'Is this about the property taxes?'],
-    broke: ['I want to speak to your manager.', 'I didn\'t agree to this!'],
     evicted: ['Fine. I\'ll move to Florida.', 'This used to be a nice neighborhood.', 'I\'m leaving a one star review.'],
-    wrongSpot: ['The {item} does NOT go on the {symbol}. Were you raised in a barn?', 'Who taught you to put a {item} there?'],
-    loudWhisper: ['WHAT? SPEAK UP. No, wait. Don\'t.', 'That\'s not a whisper, that\'s a lawn mower.'],
     replies: {
       dontKill: ['Nobody\'s killing anybody. Wipe your feet.'],
       myMan: ['Shake his hand like a man.', 'Firm handshake, that one.'],
@@ -74,20 +62,14 @@ export const PERSONAS = {
     },
   },
   corporate: {
-    // Uses a word the target wrote on Dale's waiver ({word}).
-    waiver: ['{name}, per your waiver: "{word}". Let\'s unpack that.', 'I\'ve escalated "{word}" to legal, {name}.', '{name}, "{word}" is not a deliverable.'],
+    wrongVac: ['That\'s not my job title.', 'Per my profile, that\'s incorrect.'],
     summon: [
       ['Hi {name}, just circling back on you saying my name.', 'Per my last haunting...', 'Thanks for reaching out, {name}.'],
       ['Let\'s take this offline. Lights off.', '{name}, this could have been an email.'],
       ['{name}, can I borrow you for a quick sec? Forever?', 'Let\'s set up some one on one time, {name}.'],
     ],
-    chase: ['Quick sync?', 'Let\'s touch base!', 'I have a hard stop at nine.', 'Running away isn\'t a growth mindset.'],
     caught: ['Great catch up.', 'Let\'s call that a win.'],
-    called: ['Thanks for having me. I\'ll keep this brief.', 'Can everyone see my screen?'],
-    broke: ['We\'ll have to reschedule.', 'Going to drop off, sorry, hard stop.'],
     evicted: ['Effective immediately, I\'m stepping down.', 'Let\'s circle back on this in the afterlife.'],
-    wrongSpot: ['The {item} on the {symbol}? Let\'s align on expectations.', 'Interesting choice. Let\'s unpack the {item}.'],
-    loudWhisper: ['That whisper could have been an email.', 'Let\'s bring the volume down a notch, team.'],
     replies: {
       dontKill: ['Let\'s not make any commitments.'],
       myMan: ['Love the synergy.'],
@@ -102,20 +84,14 @@ export const PERSONAS = {
     },
   },
   theatre: {
-    // Uses a word the target wrote on Dale's waiver ({word}).
-    waiver: ['{name}! "{word}"! The final word of a doomed soul!', '"{word}"... {name}, it is POETRY!', 'They will carve "{word}" on your tombstone, {name}!'],
+    wrongVac: ['MISCAST!', 'That is NOT my character!'],
     summon: [
       ['YOU CALLED? My cue!', '{name}! At last, someone says my name with CONVICTION!'],
       ['LIGHTS! ...off. For drama.', 'Again, {name}? Darling, the lighting cue!'],
       ['ACT THREE. {name} PERISHES. Places, everyone!', 'This is my big number, {name}. Run.'],
     ],
-    chase: ['Five, six, seven, eight!', 'Run, but with more FEELING!', 'This is my big chase number!', 'Projection, darling, projection!'],
     caught: ['And SCENE.', 'Bravo. Bravo.'],
-    called: ['At last. My spotlight.', 'Hold for applause.'],
-    broke: ['I refuse to be blocked like this!', 'I\'m going to my dressing room!'],
     evicted: ['Exit, pursued by a realtor.', 'I\'d like to thank the Academy...', 'Remember me... in community theatre.'],
-    wrongSpot: ['The {item} on the {symbol}?! That\'s not the blocking!', 'Who cast the {item}?!'],
-    loudWhisper: ['That was a STAGE whisper. Not a whisper.', 'Volume, darling. Less of it.'],
     replies: {
       dontKill: ['Oh, I would NEVER. Unless the script says so.'],
       myMan: ['A love story! Finally!'],
@@ -135,5 +111,27 @@ export const fillLine = (s, vars = {}) => s.replace(/\{(\w+)\}/g, (_, k) => vars
 export function replyKind(text) {
   const t = text.toLowerCase();
   for (const [kind, re] of TRIGGERS) if (re.test(t)) return kind;
+  return null;
+}
+
+// Spirit box (car radio): simple questions get one-word-ish answers. {room} = his favorite room.
+export const BOX_TRIGGERS = [
+  ['name', /\b(what'?s|what is|whats) (your|ur) name\b|\bwho are (you|u)\b/],
+  ['where', /\bwhere (are|r) (you|u)\b|\bwhere is he\b/],
+  ['age', /\bhow old\b/],
+  ['want', /\bwhat do (you|u) want\b|\bwhy are (you|u) here\b/],
+  ['here', /\b(are|r) (you|u) (here|there)\b|\bis (anyone|anybody|someone) (here|there)\b|\bgive us a sign\b/],
+  ['insult', /\b(you'?re|ur|you are) (ugly|stupid|dumb|a loser|lame|cringe)\b|\b(loser|stinky ghost)\b/],
+];
+export const BOX = {
+  where: ['{room}', '{room}... duh', 'behind... you', 'close'],
+  age: ['old', 'older than dale', 'ninety... nine'],
+  want: ['out', 'quiet', 'casserole', 'my house'],
+  here: ['yes', 'here', 'boo'],
+  insult: ['rude', 'wow', 'ok. noted.'],
+};
+export function boxKind(text) {
+  const t = text.toLowerCase();
+  for (const [kind, re] of BOX_TRIGGERS) if (re.test(t)) return kind;
   return null;
 }

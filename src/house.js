@@ -229,7 +229,7 @@ export function buildHouse(scene) {
     m.rotation.y = Math.atan2(fx, fz); scene.add(m);
   }
   const tv = buildVan(scene, mat);
-  return { symbols, book, tv };
+  return { symbols, book, tv, sign };
 }
 
 function symbolTex(name) {
@@ -247,6 +247,46 @@ function symbolTex(name) {
 export function itemMesh(it) {
   const g = new THREE.Group();
   const add = (geo, color, y = 0, extra = {}) => { const m = new THREE.Mesh(geo, lam({ color, ...extra })); m.position.y = y; g.add(m); return m; };
+  const label = (lines, o = {}) => ({ map: labelTex(lines, { w: 48, h: 32, font: 7, ...o }) });
+  switch (it.kind) { // the ghost-hunting junk
+    case 'thermo': // a meat thermometer: dial and a long spike
+      add(new THREE.CylinderGeometry(0.06, 0.06, 0.02, 10).rotateX(Math.PI / 2), 0xffffff, 0.12, label(['MEAT', '°?'], { bg: '#eee', fg: '#a22' }));
+      add(new THREE.CylinderGeometry(0.006, 0.003, 0.22, 4), 0xaaaaaa, -0.0);
+      return g;
+    case 'emf': // a TV remote with a red LED duct-taped on top
+      add(new THREE.BoxGeometry(0.06, 0.025, 0.2), 0x1a1a1a, 0.02);
+      for (let i = 0; i < 6; i++) add(new THREE.BoxGeometry(0.012, 0.01, 0.012), 0x666666, 0.035).position.set((i % 2) * 0.024 - 0.012, 0.035, (i >> 1) * 0.03 - 0.02);
+      add(new THREE.BoxGeometry(0.07, 0.012, 0.04), 0x9a9a9a, 0.04).position.z = -0.075; // tape
+      add(new THREE.BoxGeometry(0.02, 0.02, 0.02), 0x551111, 0.055, { emissive: 0x000000 }).name = 'led';
+      g.getObjectByName('led').position.z = -0.075;
+      return g;
+    case 'box': // a car radio ripped out of a dashboard, wires and all
+      add(new THREE.BoxGeometry(0.22, 0.07, 0.16), 0x2a2a2a, 0.04);
+      add(new THREE.PlaneGeometry(0.2, 0.05).rotateY(Math.PI), 0xffffff, 0.04, label(['FM 88.1', '((SCAN))'], { bg: '#203020', fg: '#7f7', w: 64, h: 16 })).position.z = -0.081;
+      add(new THREE.CylinderGeometry(0.004, 0.004, 0.25, 3).rotateZ(1.2), 0xc02020, 0.02).position.x = 0.15; // dangling wire
+      return g;
+    case 'camera': // a kids' toy camera
+      add(new THREE.BoxGeometry(0.16, 0.1, 0.07), 0xf0c020, 0.06);
+      add(new THREE.CylinderGeometry(0.03, 0.035, 0.04, 8).rotateX(Math.PI / 2), 0xd02020, 0.06).position.z = -0.05;
+      add(new THREE.BoxGeometry(0.04, 0.025, 0.02), 0x88ccff, 0.12, { emissive: 0x112233 }).position.x = 0.05;
+      return g;
+    case 'flour':
+      add(new THREE.BoxGeometry(0.2, 0.28, 0.12), 0xffffff, 0.14, label(['FLOUR', 'all purpose', '(ghosts)'], { bg: '#f4f0e6', fg: '#a05020' }));
+      return g;
+    case 'ruler': // 11 inches. Someone snapped an inch off.
+      add(new THREE.BoxGeometry(0.04, 0.006, 0.28), 0xd8b060, 0.01, label(['|||||||||||'], { bg: '#d8b060', fg: '#333' }));
+      return g;
+    case 'vac': // Dale's yellow shop vac with a sad hose
+      add(new THREE.CylinderGeometry(0.17, 0.15, 0.36, 10), 0xe0b020, 0.18);
+      add(new THREE.CylinderGeometry(0.16, 0.17, 0.06, 10), 0x222222, 0.39);
+      add(new THREE.PlaneGeometry(0.16, 0.08).rotateY(Math.PI), 0xffffff, 0.2, label(['DALE', 'DO NOT USE'], { w: 32, h: 16, bg: '#fff', fg: '#c00', font: 6 })).position.z = -0.171;
+      { const hose = add(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6).rotateX(-1.1), 0x1a1a1a, 0.4); hose.position.z = -0.2; }
+      add(new THREE.BoxGeometry(0.12, 0.04, 0.06), 0x333333, 0.52).position.z = -0.42; // nozzle
+      return g;
+    case 'nametag': // his old HELLO sticker, mostly scratched out
+      add(new THREE.PlaneGeometry(0.16, 0.11).rotateX(-Math.PI / 2), 0xffffff, 0.01, { ...label(['HELLO', 'my name is', '~#~X~#~'], { bg: '#f4f4f4', fg: '#c01818' }), side: THREE.DoubleSide, emissive: 0x202020 });
+      return g;
+  }
   switch (it.label) {
     case 'Flashlight': { // chunky, black, held together with duct tape
       const body = add(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 6).rotateX(Math.PI / 2), 0x1a1a1a, 0.06);
@@ -267,11 +307,6 @@ export function itemMesh(it) {
     case 'Garden Gnome': add(new THREE.CylinderGeometry(0.1, 0.13, 0.22, 6), 0x2050a0, 0.11); add(new THREE.SphereGeometry(0.08, 6, 5), 0xf0c8a0, 0.28); add(new THREE.ConeGeometry(0.09, 0.2, 6), 0xc02020, 0.42); break;
     case 'Scented Candle': add(new THREE.CylinderGeometry(0.1, 0.1, 0.2, 8), 0xe8e0f0, 0.1); add(new THREE.SphereGeometry(0.03, 4, 3), 0xffcc55, 0.25, { emissive: 0xffaa00 }); break;
     case "Realtor's Headshot": add(new THREE.BoxGeometry(0.3, 0.38, 0.03), 0xffffff, 0.2, { map: labelTex(['DALE', ':)', 'SOLD!'], { bg: '#c8b070', fg: '#302010', w: 32, h: 48, font: 8 }) }); break;
-    default: { // deed half
-      const m = add(new THREE.PlaneGeometry(0.4, 0.5).rotateX(-Math.PI / 2), 0xffffff, 0.02,
-        { map: labelTex(['DEED', it.half ? '...rest' : 'part 1...', '~~~~'], { bg: '#e8dcb0', w: 32, h: 40, font: 7 }), emissive: 0x302810, side: THREE.DoubleSide });
-      m.rotation.z = it.half ? 0.3 : -0.3;
-    }
   }
   return g;
 }
@@ -380,6 +415,10 @@ function buildVan(scene, mat) {
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.3), lam({ map: labelTex(text, { w: 96, h: 32, bg: '#c8a870', fg: '#222', font: 10 }) }));
     sign.position.set(x, 0.9, VAN.z1 - 0.02); sign.rotation.y = Math.PI; scene.add(sign);
   }
+  // The ghost gear plank along the other wall.
+  box(3.2, 0.06, 0.4, lam({ color: 0x7a5a3a }), 10.95, 0.2, 41.4);
+  const gsign = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.35), lam({ map: labelTex(['GHOST GEAR', "(don't tell Dale)"], { w: 112, h: 28, bg: '#c8a870', fg: '#222', font: 10 }) }));
+  gsign.position.set(10.95, 1.0, VAN.z0 + 0.02); scene.add(gsign);
   // The busted monitor: a CRT on a milk crate, facing into the van.
   box(0.7, 0.8, 0.7, lam({ color: 0x2050a0 }), TV.x + 0.05, 0.4, TV.z);
   const body = box(0.55, 0.45, 0.5, lam({ color: 0x5a5448 }), TV.x + 0.05, 1.03, TV.z);
@@ -393,4 +432,16 @@ function buildVan(scene, mat) {
   // A sad street lamp by the curb.
   box(0.12, 4, 0.12, dark, 19, 2, 40.3);
   return { canvas: c, tex, crt };
+}
+
+// A pile of flour on the floor. With prints = his footprints walked through it.
+const flourTex = (prints) => canvasTex(32, 32, (g, w, h) => {
+  g.fillStyle = '#e8e4d8'; g.beginPath(); g.arc(16, 16, 15, 0, Math.PI * 2); g.fill();
+  speckle(g, w, h, 40, '#d0ccc0');
+  if (prints) { g.fillStyle = '#5a5040'; for (const [x, y, r] of [[10, 22, -0.3], [19, 13, 0.2], [13, 6, -0.2]]) { g.save(); g.translate(x, y); g.rotate(r); g.fillRect(-2, -4, 4, 7); g.fillRect(-2, -6, 1, 1); g.fillRect(0, -6, 1, 1); g.fillRect(2, -5, 1, 1); g.restore(); } }
+});
+export function flourMesh(prints) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: flourTex(prints), transparent: true, alphaTest: 0.5 }));
+  m.position.y = 0.015;
+  return m;
 }

@@ -52,6 +52,8 @@ export const inVan = (p) => p.x > VAN.x0 - 0.2 && p.x < VAN.x1 && p.z > VAN.z0 &
 export const TV = { x: 13.5, z: 41.55 };
 export const WALKIE_SPOTS = [[12.2, 43.25], [12.55, 43.25], [12.9, 43.25], [13.25, 43.25]];
 export const FLASH_SPOTS = [[10.0, 43.25], [10.35, 43.25], [10.7, 43.25], [11.05, 43.25]];
+// The ghost-hunting junk, on a plank along the other van wall (the shop vac stands by the doors).
+export const GEAR_SPOTS = [[9.7, 41.4], [10.2, 41.4], [10.7, 41.4], [11.2, 41.4], [11.7, 41.4], [12.2, 41.4], [9.35, 42.85]];
 export const SPAWN = { x: 11.3, z: 42.3 };
 
 // Closets you can hide in, against a wall: [x, z, w, d, faceX, faceZ] (face = direction the doors open toward).

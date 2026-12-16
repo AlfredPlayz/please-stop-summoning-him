@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { buildHouse, buildDoors, itemMesh, ghostMesh, playerMesh } from './house.js';
-import { BOOK, CIRCLE, SPOTS, SPAWN, DOORS, CLOSETS, TV, ROOMS, FRONT_DOOR, blocked, tileAt, inVan, LOOKS, cleanLook } from './layout.js';
-import { Game, LEVELS, ROUND_TIME, offerLine } from './game.js';
-import { cap, nameHint, cleanWord, NOUN, ADJ } from './words.js';
+import { buildHouse, buildDoors, itemMesh, ghostMesh, playerMesh, flourMesh } from './house.js';
+import { BOOK, CIRCLE, SPAWN, DOORS, CLOSETS, TV, FRONT_DOOR, blocked, tileAt, inVan, LOOKS, cleanLook } from './layout.js';
+import { Game, LEVELS, TYPES, EVIDENCE } from './game.js';
+import { cap, cleanWord, NOUN, ADJ } from './words.js';
 const pick = (a) => a[(Math.random() * a.length) | 0];
 import { isOffensive } from '../lib/wordfilter.js';
 import * as V from './voice.js';
@@ -38,8 +38,6 @@ const house = buildHouse(scene);
 const vanBulb = new THREE.PointLight(0xffc080, 3, 6, 1.5); vanBulb.position.set(11.5, 2.1, 42.3); scene.add(vanBulb); // one dying bulb
 const streetLamp = new THREE.PointLight(0xffa850, 8, 16, 1.4); streetLamp.position.set(19, 3.9, 40.3); scene.add(streetLamp);
 const doors = buildDoors(scene);
-const headlights = new THREE.SpotLight(0xfff8e0, 0, 40, 0.35, 0.6, 1); // the buyers arriving
-headlights.position.set(0, 1.2, 40); scene.add(headlights, headlights.target);
 const ghost = ghostMesh(); ghost.visible = false; scene.add(ghost);
 const minimap = createMinimap($('map'));
 
@@ -278,7 +276,11 @@ function hostOnMessage(from, m) {
   if (!game) return;
   if (m.t === 'pos') game.move(from, +m.x, +m.z, +m.ry, +m.loud || 0);
   else if (m.t === 'use') game.use(from);
-  else if (m.t === 'photo') game.photo(from, !!m.hit);
+  else if (m.t === 'gear') game.useGear(from);
+  else if (m.t === 'vac') game.vac(from, !!m.on);
+  else if (m.t === 'skip') game.skip(from);
+  else if (m.t === 'jev') game.journalEv(from, String(m.k), !!m.on);
+  else if (m.t === 'jtype') game.journalType(from, m.k == null ? null : String(m.k));
   else if (m.t === 'drop') game.drop(from);
   else if (m.t === 'slot') game.slot(from, m.i === 1 ? 1 : 0);
   else if (m.t === 'radio') game.radio(from, !!m.on);
@@ -317,7 +319,8 @@ function applyCfg(c) {
   for (const it of cfg.items) { const m = itemMesh(it); scene.add(m); itemMeshes.set(it.id, m); }
   Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 1.2, z: SPAWN.z, yaw: Math.PI / 2, pitch: 0 }); // in the van, facing out the back doors
   $('lobby').classList.add('hide'); $('end').classList.add('hide'); $('hud').classList.remove('hide');
-  headlightsDone = false; frontForced = false; minimap.resetFog();
+  minimap.resetFog(); house.sign.rotation.set(0, Math.PI, 0); signDown = false;
+  flourMeshes.forEach((m) => m.removeFromParent()); flourMeshes.length = 0;
   doors.forEach((d) => (d.pivot.rotation.y = 0));
   V.stopMenuMusic(); V.startAmbience();
   buildIntroCrew(c.crew || []);
@@ -374,13 +377,13 @@ function introScript(c) {
     ['crew2', c.crew?.length > 1 ? "I can hear you all goofing around. Love the energy. Please don't touch anything. Or each other." : "Just you, huh? The website said 'a full crew'. Sure. Great. Love that."],
     ['sign', "Your website said, quote, ghosts removed or your money back, maybe. Love the confidence."],
     ['hall', 'So! Thirteen Maple Court. Great bones. The previous owner died here and never fully moved out.'],
-    ['book', "The last crew left a book in the living room. And one shoe. Don't ask about the shoe."],
+    ['book', "I left you some gear in the van. A meat thermometer, a TV remote, my car radio. Ghost stuff, basically."],
     q && ['kitchen', `Also, ${q.name}, I read your waiver. You wrote "${q.word}". Just "${q.word}". I've been thinking about it all day.`],
-    ['front', 'Buyers come at nine. He needs to be gone before they ring that doorbell.'],
+    ['front', "Figure out what kind of ghost he is, set my shop vac to it, and suck him up. Do not break my vac."],
     ['peek', "Oh, and he gets really upset when people say his name. Nobody knows his name. Good luck! Mwah!"],
   ].filter(Boolean);
 }
-const INTRO_AGAIN = [['crew', "Dale! Another listing, same problem. Buyers at nine. There's a book in the living room. You know the drill."]];
+const INTRO_AGAIN = [['crew', "Dale! Another house, same problem. Gear's in the van. Vac's in the van. Don't say his name."]];
 let introOn = false, introSkip = null, cine = null;
 // Dale's caller ID photo: a tiny pixel realtor with too many teeth.
 (function drawDale() {
@@ -399,7 +402,7 @@ async function playIntro(lines) {
   const skip = new Promise((r) => (introSkip = () => { skipped = true; r(); }));
   const callStart = performance.now();
   const clock = setInterval(() => { const sec = ((performance.now() - callStart) / 1000) | 0; $('callTime').textContent = `00:${String(sec).padStart(2, '0')}`; }, 250);
-  $('introLine').textContent = '';
+  $('introLine').textContent = ''; $('introVotes').textContent = 'Space or click: vote to skip';
   cine = { shot: SHOTS[lines[0][0]], t0: performance.now(), dur: 2500 };
   await Promise.race([new Promise((r) => setTimeout(r, 900)), skip]);
   V.sfx.pickupPhone();
@@ -409,22 +412,26 @@ async function playIntro(lines) {
     cine = { shot: SHOTS[shot], t0: performance.now(), dur, peek: shot === 'peek' };
     $('introLine').textContent = line;
     // Some browsers never report the end of speech (or have no voice), so cap the wait by length.
-    await Promise.race([new Promise((r) => V.speak(line, 'realtor', r)), new Promise((r) => setTimeout(r, 2000 + line.length * 90)), skip]);
+    await Promise.race([new Promise((r) => V.speak(line, 'realtor', () => setTimeout(r, 500))), skip]);
     if (shot === 'peek' && !skipped) { V.sfx.sting(); await new Promise((r) => setTimeout(r, 700)); }
   }
   clearInterval(clock);
-  window.speechSynthesis?.cancel();
   introOn = false; introSkip = null; cine = null; $('intro').classList.add('hide'); $('hud').classList.remove('hide');
-  log('Find the book in the living room. Read it together.');
+  log('Grab gear from the van. Find out what he is. The van monitor has the journal.');
   canvas.requestPointerLock?.()?.catch?.(() => {});
 }
-$('intro').addEventListener('click', () => introSkip?.());
-addEventListener('keydown', (e) => { if (introOn && e.code === 'Space') introSkip?.(); });
+// Skipping is a vote: more than half the crew has to want it.
+const voteSkip = () => { if (introOn) act({ t: 'skip' }); };
+$('intro').addEventListener('click', voteSkip);
+addEventListener('keydown', (e) => { if (introOn && e.code === 'Space' && !e.repeat) voteSkip(); });
 
-// The ghost talks: voice + subtitle. He's '???' until someone slips and the crew learns his name.
-function ghostTalk(text) {
-  V.speak(text, 'ghost');
-  subtitle(snap?.nameKnown ? cap(cfg.ghostName.first) : '???', text, 'ghost');
+// The ghost talks back: babble from where he is, subtitle only if you're close enough to hear.
+// He's '???' until someone slips and the crew learns his name.
+const HEAR = 14;
+function ghostTalk(text, at, who = 'ghost') {
+  V.speak(text, who, null, at);
+  if (at && Math.hypot(at.x - me.x, at.z - me.z) > HEAR) return;
+  subtitle(who === 'box' ? '📻 SPIRIT BOX' : snap?.nameKnown ? cap(cfg.ghostName.first) : '???', text, 'ghost');
 }
 
 // ---------- subtitles ----------
@@ -448,18 +455,20 @@ addEventListener('keydown', (e) => {
   keys.add(e.code);
   if (e.code === 'Enter') { openType(); e.preventDefault(); }
   if (e.code === 'KeyE') {
-    if (crtOpen) crtOpen = false;
+    if (crtOpen) closeCrt();
     else if (nearTV() && tvStatic) smackTV();
-    else if (nearTV()) { crtOpen = true; drawTV(Math.min(4, Math.floor(snap.anger / 25))); }
+    else if (nearTV()) openCrt();
     else act({ t: 'use' });
   }
   if (e.code === 'KeyG') act({ t: 'drop' });
   if (e.code === 'Digit1' || e.code === 'Digit2') act({ t: 'slot', i: e.code === 'Digit1' ? 0 : 1 });
   if (e.code === 'KeyV' && !e.repeat) setRadio(true);
   if (e.code === 'KeyL') { freeMouse = true; document.exitPointerLock?.(); }
-  if (e.code === 'KeyF') takePhoto();
+  if (e.code === 'KeyF' && !e.repeat) gearDown();
 });
-addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyV') setRadio(false); });
+addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyV') setRadio(false); if (e.code === 'KeyF') gearUp(); });
+canvas.addEventListener('mousedown', (e) => { if (e.button === 0 && document.pointerLockElement === canvas && cfg && !ended && !introOn) gearDown(); });
+addEventListener('mouseup', (e) => { if (e.button === 0) gearUp(); });
 addEventListener('wheel', (e) => { if (cfg && !ended && document.pointerLockElement === canvas) { const p = snap?.players.find((q) => q.id === myId); if (p) act({ t: 'slot', i: 1 - p.active }); } });
 let freeMouse = false; // L frees the mouse to click the player list without opening settings
 canvas.addEventListener('click', () => { if (cfg && !ended) canvas.requestPointerLock?.()?.catch?.(() => {}); });
@@ -486,6 +495,7 @@ $('typed').addEventListener('keydown', (e) => {
 
 function onSpeech(text) {
   if (performance.now() < V.ttsUntil) return; // that was the game's own voice coming out of the speakers
+  if (introOn) return;
   sendSpeech(text, V.volClass(V.recentLevel()));
 }
 function sendSpeech(text, vol) {
@@ -493,20 +503,21 @@ function sendSpeech(text, vol) {
   act({ t: 'say', text, vol });
 }
 
-let lastPhoto = 0;
-function takePhoto() {
+// Click / F: use the gear in your hand. The vac is held down; everything else is one click.
+let lastGear = 0, vacOn = false;
+function gearDown() {
+  if (!snap || !held) return;
+  if (held.kind === 'vac') { vacOn = true; return act({ t: 'vac', on: true }); }
+  if (!['camera', 'flour', 'ruler'].includes(held.kind)) return;
   const now = performance.now();
-  if (now - lastPhoto < 2500) return;
-  lastPhoto = now;
+  if (now - lastGear < (held.kind === 'camera' ? 2500 : 800)) return;
+  lastGear = now;
+  act({ t: 'gear' });
+}
+function gearUp() { if (vacOn) { vacOn = false; act({ t: 'vac', on: false }); } }
+function cameraFlash() {
   $('flash').style.transition = 'none'; $('flash').style.opacity = 0.9;
   requestAnimationFrame(() => { $('flash').style.transition = 'opacity .6s'; $('flash').style.opacity = 0; });
-  let hit = false;
-  if (ghost.visible) {
-    const p = ghost.position.clone().setY(1.6);
-    const ndc = p.clone().project(camera);
-    hit = Math.abs(ndc.x) < 0.9 && Math.abs(ndc.y) < 0.9 && ndc.z < 1 && p.distanceTo(camera.position) < 14;
-  }
-  act({ t: 'photo', hit });
 }
 
 // ---------- events from the host ----------
@@ -515,30 +526,32 @@ function onEvent(e) {
   switch (e.type) {
     case 'msg': log(e.text); break;
     case 'chime': V.sfx.chime(); break;
-    case 'door': V.sfx.creak(); V.sfx.thud(); break;
-    case 'knock': V.sfx.knock(); log('*thud* from the living room.'); break;
     case 'throw': V.sfx.thud(); break;
-    case 'flash': V.sfx.flash(); break;
+    case 'flash': V.sfx.flash(); if (e.id === myId) cameraFlash(); break;
     case 'summon': // gets worse every time someone slips
       V.sfx.summon(); flicker = 1.2;
-      setTimeout(() => ghostTalk(e.text), 600);
+      setTimeout(() => ghostTalk(e.text, e), 600);
       if (e.n === 2) { blackout = 6; log(`${e.name} said it again. The lights went with it.`); }
       if (e.n === 3) { toast(e.id === myId ? 'HE IS COMING FOR YOU' : `HE'S AFTER ${e.name.toUpperCase()}`, 2500); }
       break;
-    case 'ghostSay': ghostTalk(e.text); break;
-    case 'called': V.sfx.summon(); toast("HE'S IN THE CIRCLE", 2000); break;
-    case 'broke': V.sfx.knock(1.5); toast('HE BROKE FREE', 2000); break;
-    case 'parrot': V.speak(e.text, 'ghost'); subtitle('??? (in your voice, almost)', e.text, 'ghost'); break;
-    case 'heard': toast(`YOU SAID: "${e.text}"`, 3000); break;
-    case 'emergency': V.sfx.summon(); break;
+    case 'ghostSay': ghostTalk(e.text, e); break;
+    case 'box': if (e.ok) ghostTalk(e.text, e, 'box'); else V.sfx.boxStatic(e); break;
+    case 'moan': V.sfx.moan(e); break;
+    case 'breath': { const p = snap?.players.find((q) => q.id === myId); if (p?.inv.some((id) => id != null && cfg.items[id].kind === 'walkie')) { V.sfx.breath(); log('Someone is breathing on the walkies. It\'s not any of you.'); } break; }
+    case 'photoGhost': V.sfx.sting(); toast('THERE\'S SOMETHING IN THE PHOTO', 2200); log('A blurry smudge with a face. That counts as evidence.'); break;
+    case 'flour': V.sfx.poof(); break;
+    case 'prints': if (Math.hypot(e.x - me.x, e.z - me.z) < 10) V.sfx.creak(); break;
+    case 'lured': V.sfx.summon(); toast("HE'S IN THE CIRCLE. VAC HIM.", 2200); break;
+    case 'spat': V.sfx.knock(1.5); V.sfx.sting(); toast('WRONG SETTING', 2000); break;
+    case 'pizza': V.sfx.doorbell(); log('Doorbell. Nobody there. Six pizzas on the porch, charged to Dale\'s card.'); break;
+    case 'sign': V.sfx.thud(); signDown = true; log('Something knocked the OPEN HOUSE sign over.'); break;
+    case 'door': if (e.slam) { V.sfx.thud(); V.sfx.knock(0.6); } else V.sfx.creak(); break;
+    case 'skipVotes': $('introVotes').textContent = `Skip votes: ${e.n}/${e.need}`; break;
+    case 'skipIntro': introSkip?.(); break;
     case 'hunt': toast('RUN', 1200); V.sfx.sting(); break;
     case 'closet': if (e.id === myId) { V.sfx.creak(); if (e.out) canvas.requestPointerLock?.()?.catch?.(() => {}); } break;
-    case 'won': ended = true; V.sfx.chime(); setTimeout(() => showEnd(e), 3500); break; // let his last words land
-    case 'lost':
-      ended = true;
-      if (e.reason === 'buyers') { V.sfx.doorbell(); frontForced = true; subtitle('Buyers', "Hellooo? We're a little early!"); }
-      setTimeout(() => showEnd(e), e.reason === 'buyers' ? 3000 : 800);
-      break;
+    case 'won': ended = true; V.sfx.slurp(); setTimeout(() => showEnd(e), 3500); break; // let his last words land
+    case 'lost': ended = true; setTimeout(() => showEnd(e), 800); break;
   }
 }
 
@@ -552,6 +565,7 @@ function toast(text, ms) { $('toast').textContent = text; clearTimeout(toastT); 
 
 const REVIEWS = [
   '"They screamed the whole time but the casserole survived." — Dale, Dream Key Realty',
+  '"My shop vac makes a new noise now." — Dale',
   '"Four stars. The ghost is gone. So is the banister." — Dale',
   '"I asked for an eviction, not a seance." — Dale',
   '"Would hire again, legally I have to say that." — Dale',
@@ -559,12 +573,11 @@ const REVIEWS = [
 function showEnd(e) {
   ended = true; V.setDrone(0);
   document.exitPointerLock?.();
-  $('endTitle').textContent = e.type === 'won' ? 'EVICTED.' : 'YOU LOST THE LISTING.';
-  $('endWhy').textContent = e.type === 'won' ? `${cap(e.full)} has left the property.` : e.why;
+  $('endTitle').textContent = e.type === 'won' ? 'VACUUMED.' : 'YOU LOST THE LISTING.';
+  $('endWhy').textContent = e.type === 'won' ? `${cap(e.full)} is in Dale's shop vac now.` : e.why;
   $('endRows').innerHTML = e.pay.rows.map(([k, v]) => `<tr><td>${k}</td><td>${v < 0 ? '-' : ''}$${Math.abs(v)}</td></tr>`).join('')
     + `<tr><td><b>Paid</b></td><td><b>$${e.pay.total}</b></td></tr>`;
-  const funny = e.stats.mishears.length ? ` Best mishear: "${e.stats.mishears[e.stats.mishears.length - 1]}".` : '';
-  $('endStats').textContent = `You summoned him ${e.stats.summons} time${e.stats.summons === 1 ? '' : 's'}. He answered to "${e.first}".${funny}`;
+  $('endStats').textContent = `He was ${e.typeName}. You summoned him ${e.stats.summons} time${e.stats.summons === 1 ? '' : 's'}. He answered to "${e.first}".`;
   $('endReview').textContent = REVIEWS[(Math.random() * REVIEWS.length) | 0];
   $('againBtn').classList.toggle('hide', mode === 'client');
   $('endWait').textContent = mode === 'client' ? 'Waiting for the host to pick the next house.' : '';
@@ -609,7 +622,12 @@ function animateSmack(dt) {
   if (shakeT > 0) { shakeT -= dt; const k = Math.max(0, shakeT) * 0.06; crt.position.set((Math.random() - 0.5) * k, (Math.random() - 0.5) * k, (Math.random() - 0.5) * k); }
   else crt.position.set(0, 0, 0);
 }
-let crtOpen = false; // the full-screen close-up, only after pressing E at the monitor
+let crtOpen = false; // the close-up + journal, only after pressing E at the monitor
+function openCrt() {
+  crtOpen = true; drawTV(Math.min(4, Math.floor(snap.anger / 25)));
+  freeMouse = true; document.exitPointerLock?.(); // you click the journal
+}
+function closeCrt() { crtOpen = false; canvas.requestPointerLock?.()?.catch?.(() => {}); }
 const angerHist = [];
 function drawTV(lvl) {
   const g = house.tv.canvas.getContext('2d'), W = 160, H = 120;
@@ -621,11 +639,11 @@ function drawTV(lvl) {
   } else {
     g.fillStyle = '#5f5'; g.font = '8px monospace';
     g.fillText('GHOST-O-METER 3000', 4, 10); g.fillStyle = '#3a3'; g.fillText('(refurb)', 100, 10);
-    g.fillStyle = '#5f5'; g.fillText(`MOOD: ${LEVELS[lvl].toUpperCase()}`, 4, 22);
+    const hunting = snap.ghost.mode === 'chase';
+    g.fillStyle = hunting && Date.now() % 1000 < 500 ? '#f55' : '#5f5'; g.fillText(hunting ? 'MOOD: HUNTING!!!' : `MOOD: ${LEVELS[lvl].toUpperCase()}`, 4, 22);
     g.strokeStyle = '#3a3'; g.strokeRect(4, 25, 152, 22);
     g.beginPath(); angerHist.forEach((a, i) => g.lineTo(4 + i * 2.55, 46 - a * 0.2)); g.strokeStyle = '#9f9'; g.stroke();
-    const room = ROOMS[tileAt(snap.ghost.x, snap.ghost.z)] || '???';
-    g.fillStyle = '#5f5'; g.fillText(`LAST PING: ${room.toUpperCase()}`, 4, 58);
+    g.fillStyle = '#5f5'; g.fillText(snap.nameKnown ? `DO NOT SAY: ${cfg.ghostName.first.toUpperCase()}` : 'NAME: ??? (find his name tag)', 4, 58);
     g.fillText('CREW SANITY', 4, 70);
     snap.players.slice(0, 4).forEach((p, i) => {
       const y = 76 + i * 11;
@@ -681,51 +699,33 @@ $('players').addEventListener('click', (e) => {
   $('players').dataset.h = '';
 });
 
-// ---------- book ----------
-const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
-// Later pages stay stuck together until the steps before them are done, so nobody can recite ahead.
-const STUCK = '<div class="step"><i>(The next pages are stuck together. Something sticky. Finish this page first.)</i></div>';
-function bookHtml() {
-  const s = snap, g = cfg.ghostName;
-  const inBook = (half) => s.items.find((it) => cfg.items[it.id].kind === 'deed' && cfg.items[it.id].half === half)?.inBook;
-  const sur = g.sur.map((w, i) => (inBook(i) ? `<span class="name">${cap(w)}</span>` : '<span class="redact">xxxxxx</span>')).join('-');
-  const firstName = s.nameKnown ? `<span class="name">${cap(g.first)}</span>` : nameHint(g.first);
-  const step = s.step;
-  const placed = (i) => s.items.find((it) => it.id === cfg.wanted[i]).spot === i;
-  const offerings = cfg.wanted.map((id, i) => `<div class="line ${placed(i) ? 'done' : ''}">the ${esc(cfg.items[id].label.toUpperCase())} upon the ${SPOTS[i].name}</div>`).join('')
-    + '<div class="line"><i>Stand on the symbol, hold the offering, and say it out loud: "Moon, take the duck."</i></div>';
-  // Words the crew said earlier and the book wrote back are underlined: show, don't tell.
-  const crew = new Set(s.crewWords || []);
-  const words = (t) => esc(t).split(' ').map((w) => (crew.has(w) ? `<u title="you said this">${w}</u>` : w)).join(' ');
-  const lineHtml = (l, i) => {
-    const cls = s.relayIdx > i ? 'done' : step === 2 && s.relayIdx === i ? 'now' : '';
-    return `<div class="line ${cls}">${i + 1}. "${words(l)}"</div>`;
-  };
-  const alive = s.players.filter((p) => !p.down).length;
-  const page = (n, html) => (step < n ? (step === n - 1 ? STUCK : '') : html);
-  return `<h3>THE RITE OF EVICTION</h3><div class="sub">for the recently deceased, and the reluctant</div>
-    <div>He answers to: <b>${firstName}</b> ${s.nameKnown ? '<i>(please stop saying it)</i>' : ''}</div>
-    <div>Surname (see deed): ${sur}</div>
-    <div class="step ${s.deeds >= 2 ? 'done' : ''}">I. Return the torn deed to this book. (${s.deeds}/2)</div>
-    <div class="step">II. Place the offerings:${offerings}</div>
-    ${page(1, `<div class="step ${step > 1 ? 'done' : 'now'}">III. All of you, inside the circle, <b>whisper</b>:<div class="line">"${words(s.whisper || '')}"</div>
-      <div class="line">(${s.whisperDone.length}/${alive} whispered)</div></div>`)}
-    ${page(2, `<div class="step ${step > 2 ? 'done' : ''}">IV. The invocation. One voice per line. No voice twice in a row.
-      ${(s.lines || []).map(lineHtml).join('')}</div>`)}
-    ${page(3, `<div class="step ${step === 3 ? 'now' : step > 3 ? 'done' : ''}">V. Now, and only now, <b>call him in</b>. All of you inside the circle. One of you says his full name:
-      <div class="line">"${firstName} ${sur}"</div></div>
-      <div class="step ${step === 4 ? 'now' : ''}">VI. While he stands in the circle, anyone says:<div class="line">"${words(s.evict || '')}"</div>
-      <div class="line"><i>He will not stand there for long.</i></div></div>`)}
-    ${s.emergency ? `<div class="step now"><b>EMERGENCY. EVERYONE SHOUT:</b><div class="line">"${esc(s.emergency.line)}"</div></div>` : ''}`;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// ---------- the evidence journal (next to the van monitor; anyone in the van can edit it) ----------
+function journalHtml() {
+  const ev = new Set(snap.journal.ev), pickd = snap.journal.type;
+  const fits = (t) => [...ev].every((k) => TYPES[t].ev.includes(k));
+  return `<h3>EVIDENCE JOURNAL</h3><div class="sub">property of the last crew. some pages missing.</div>
+    <div><b>What we found</b> (click to tick):</div>
+    ${Object.entries(EVIDENCE).map(([k, label]) => `<button data-ev="${k}" aria-pressed="${ev.has(k)}">${ev.has(k) ? '☑' : '☐'} ${esc(label)}</button>`).join('')}
+    <div style="margin-top:10px"><b>So he's...</b> (sets the shop vac's dial):</div>
+    ${Object.entries(TYPES).map(([k, t]) => `<button data-type="${k}" aria-pressed="${pickd === k}" class="${fits(k) ? '' : 'no'}">${pickd === k ? '◉' : '○'} ${esc(t.name)}: ${t.ev.map((e) => e === 'prints' ? 'prints' : e).join(', ')}${t.foot ? ` · feet ${t.foot} in.` : ''}</button>
+      <div class="tip">${esc(t.tip)}</div>`).join('')}
+    <div class="tip">E to close. Wrong setting = he gets spat back out, angry.</div>`;
 }
+$('book').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.ev) act({ t: 'jev', k: b.dataset.ev, on: b.getAttribute('aria-pressed') !== 'true' });
+  if (b.dataset.type) act({ t: 'jtype', k: b.getAttribute('aria-pressed') === 'true' ? null : b.dataset.type });
+});
 
 // ---------- main loop ----------
-let headlightsDone = false, headSweep = -1;
-let blackout = 0;
+let blackout = 0, signDown = false;
+const flourMeshes = []; // one per flour pile, rebuilt when footprints show up
 let flicker = 0, sendT = 0, lastT = performance.now(), bob = 0;
-let lastHidden = null, closed = new Set(), frontForced = false, tvStatic = 0, tvT = 0, radioOn = false;
+let lastHidden = null, closed = new Set(), tvStatic = 0, tvT = 0, radioOn = false, readT = 0, reading = '';
 const activeOf = (p) => (p && p.inv[p.active] != null ? cfg.items[p.inv[p.active]] : null);
-let stepDist = 0, nextCreak = 12, nextBeat = 0, lastHeld = null, wasNearBook = false;
+let stepDist = 0, nextCreak = 12, nextBeat = 0, lastHeld = null, nextBeep = 0;
 const lerp = (a, b, t) => a + (b - a) * t;
 
 // Menu background: the camera drifts around the living room while he waits by the book.
@@ -751,7 +751,7 @@ function frame(now) {
   if (game) {
     game.move(myId, me.x, me.z, me.yaw, loud);
     const evs = game.update(dt);
-    for (const e of evs) if (e.type === 'won' || e.type === 'lost') Object.assign(e, { pay: game.payout(), stats: game.stats, full: cfg.full, first: cfg.ghostName.first });
+    for (const e of evs) if (e.type === 'won' || e.type === 'lost') Object.assign(e, { pay: game.payout(), stats: game.stats, full: cfg.full, first: cfg.ghostName.first, typeName: TYPES[game.type].name });
     evs.forEach(onEvent);
     snap = game.snapshot();
     sendT -= dt;
@@ -766,7 +766,6 @@ function frame(now) {
   if (!snap) { renderer.render(scene, camera); return; }
 
   const open = new Set(snap.doors || []);
-  if (frontForced) open.add(FRONT_DOOR());
   closed = new Set(DOORS.map((d) => d.id).filter((i) => !open.has(i)));
   doors.forEach((d, i) => { const want = open.has(i) ? -1.7 : 0; d.pivot.rotation.y += (want - d.pivot.rotation.y) * Math.min(1, dt * 4); }); // swing
   const mine = snap.players.find((p) => p.id === myId);
@@ -835,16 +834,26 @@ function frame(now) {
   held = activeOf(mine);
   for (const it of snap.items) {
     const m = itemMeshes.get(it.id), h = it.holder && snap.players.find((p) => p.id === it.holder);
-    m.visible = !it.inBook && (!h || (h.inv[h.active] === it.id && h.hidden < 0));
+    m.visible = !h || (h.inv[h.active] === it.id && h.hidden < 0);
     if (it.holder === myId) {
       if (m.parent !== camera) { camera.add(m); m.position.set(0.32, -0.38, -0.6); m.rotation.set(0.3, -0.4, 0); }
       if (cfg.items[it.id].kind === 'flashlight') m.rotation.set(0.05, 0, 0); // pointing where you look
     } else {
       if (m.parent !== scene) { scene.add(m); m.rotation.set(0, 0, 0); }
       if (h) { m.position.set(h.x - Math.sin(h.ry) * 0.45, 0.9, h.z - Math.cos(h.ry) * 0.45); m.rotation.y = h.ry; }
-      else m.position.set(it.x, it.spot !== null ? 0.05 : inVan(it) ? 0.24 : 0, it.z); // van gear sits on its box, above the raised van floor
+      else m.position.set(it.x, inVan(it) ? 0.24 : 0, it.z); // van gear sits on its plank, above the raised van floor
     }
   }
+
+  // Flour piles (and his footprints in them), the knocked-over sign.
+  (snap.flour || []).forEach((f, i) => {
+    const m = flourMeshes[i];
+    if (m && m.userData.prints === f.prints) return;
+    m?.removeFromParent();
+    flourMeshes[i] = Object.assign(flourMesh(f.prints), { userData: { prints: f.prints } });
+    flourMeshes[i].position.x = f.x; flourMeshes[i].position.z = f.z; scene.add(flourMeshes[i]);
+  });
+  if ((snap.sign || signDown) && house.sign.position.y > 0.1) { house.sign.position.y = 0.05; house.sign.rotation.set(-Math.PI / 2, 0, 0.4); }
 
   // Ghost.
   animateIntroCrew(now / 1000);
@@ -866,16 +875,6 @@ function frame(now) {
   // Heartbeat when he's visible and close.
   if (g.vis && !ended && gd < 9 && now / 1000 > nextBeat) { nextBeat = now / 1000 + 0.35 + gd * 0.09; V.sfx.heartbeat(1 - gd / 10); }
 
-  // The buyers pull up two minutes early-ish: headlights sweep through the house.
-  const left = ROUND_TIME - snap.t;
-  if (left < 120 && !headlightsDone) { headlightsDone = true; headSweep = 0; V.sfx.thud(); log('Headlights outside. A car door slams.'); }
-  if (headSweep >= 0) {
-    headSweep += dt / 6;
-    headlights.intensity = headSweep < 1 ? 30 * Math.sin(headSweep * Math.PI) : 0;
-    headlights.position.set(-5 + headSweep * 55, 1.2, 40); headlights.target.position.set(10 + headSweep * 25, 1, 20);
-    if (headSweep >= 1) headSweep = -1;
-  }
-
   // Flashlight flicker grows with his anger.
   const lvl = Math.min(4, Math.floor(snap.anger / 25));
   V.setAmbience(lvl, !ended);
@@ -887,9 +886,13 @@ function frame(now) {
   flicker -= dt;
   blackout -= dt;
   const lit = held?.kind === 'flashlight'; // no flashlight in hand, no light
-  torch.intensity = !lit || blackout > 0 ? 0 : flicker > 0 ? (Math.random() < 0.5 ? 0 : 3) : 14;
-  lamp.intensity = blackout > 0 ? 0 : flicker > 0 ? 1 : 6;
-  vanBulb.intensity = Math.random() < 0.03 ? 0.4 : 3; // it's been dying since 2009
+  const strobe = g.mode === 'chase' && !ended && (now / 90 | 0) % 2 === 0; // hunting: every light flashes nonstop
+  torch.intensity = !lit || blackout > 0 || strobe ? 0 : flicker > 0 ? (Math.random() < 0.5 ? 0 : 3) : 14;
+  lamp.intensity = blackout > 0 || strobe ? 0 : flicker > 0 ? 1 : 6;
+  vanBulb.intensity = strobe ? 0 : Math.random() < 0.03 ? 0.4 : 3; // it's been dying since 2009
+  streetLamp.intensity = strobe ? 1 : 8;
+  // Your gear's readout: thermometer, remote, vac.
+  gearTick(now, held, g);
   // The van monitor: redraw twice a second; it goes to static more when he's angry (E on it to smack it).
   if (now > tvT) { tvT = now + 500; if (!tvStatic && Math.random() < 0.02 + lvl * 0.03) tvStatic = 1; drawTV(lvl); }
   radioTick(mine, lvl);
@@ -902,33 +905,63 @@ function frame(now) {
 requestAnimationFrame(frame);
 window.__psh = { me, get game() { return game; }, get snap() { return snap; }, shot: (k) => (cine = k && { shot: SHOTS[k], t0: 0, dur: 1, peek: k === 'peek' }), crew: buildIntroCrew, intro: (on) => (introOn = on) }; // console debugging; shot('peek') freezes a cutscene shot
 
+// What your gear says. Junk-tier: the thermometer sometimes just says how done the meat is.
+function gearTick(now, held, g) {
+  const want = held?.kind === 'vac' && vacOn && !ended;
+  V.setVac(want, g.suck || 0);
+  const led = held && itemMeshes.get(cfg.items.indexOf(held))?.getObjectByName('led');
+  if (now < readT) return;
+  readT = now + 500;
+  reading = '';
+  if (!held) return;
+  const d = (o) => Math.hypot(o.x - me.x, o.z - me.z);
+  if (held.kind === 'thermo') {
+    const room = tileAt(me.x, me.z), base = cfg.temps[room] ?? (inVan(me) ? 21 : 9);
+    const t = (base + (Math.random() - 0.5)).toFixed(1);
+    reading = Math.random() < 0.08 ? '🌡 MEDIUM RARE' : `🌡 ${t}°C${base < 0 ? ' ❄ brrr' : ''}`;
+    if (base < 0) V.sfx.beep(2400, 0.06);
+  }
+  if (held.kind === 'emf') {
+    let lvl = 1;
+    for (const e of snap.emf || []) if (d(e) < 2.5) lvl = Math.max(lvl, e.lvl);
+    if (g.mode !== 'lurk' && d(g) < 3) lvl = Math.max(lvl, 3);
+    reading = `📺 "EMF" ${'▮'.repeat(lvl)}${'▯'.repeat(5 - lvl)} ${lvl}${lvl === 5 ? '  !!!!!' : ''}`;
+    if (led) led.material.emissive.setHex(lvl >= 5 ? 0xff2020 : lvl >= 2 ? 0x801010 : 0x000000);
+    if (lvl >= 2) V.sfx.beep(900 + lvl * 300, 0.04 + lvl * 0.02);
+  }
+  if (held.kind === 'box') reading = '📻 Spirit box on. Ask out loud: "where are you?" "how old are you?" "what do you want?"';
+  if (held.kind === 'camera') reading = '📷 Click: photo. He might show up even when you can\'t see him.';
+  if (held.kind === 'flour') reading = '🥖 Click: dump flour on the floor. Check it later for footprints.';
+  if (held.kind === 'ruler') reading = '📏 Click: measure whatever is in front of you.';
+  if (held.kind === 'vac') reading = `🌀 Hold click: vacuum. Dial set to: ${snap.journal.type ? TYPES[snap.journal.type].name : '??? (set it in the journal)'}`;
+  if (held.kind === 'offering') reading = `Drop it (G) inside the ritual circle in the living room to lure him.`;
+  if (held.kind === 'nametag') { // HELLO my name is: half the letters scratched out
+    const n = cfg.ghostName.first;
+    reading = `🏷 HELLO my name is: ${snap.nameKnown ? n.toUpperCase() : [...n.toUpperCase()].map((c, i) => (i % 2 ? '#' : c)).join(' ')}`;
+  }
+}
+
 function updateHud(lvl, loud, down) {
   const mine = snap.players.find((p) => p.id === myId); // sanity is only shown on the van monitor (user decision)
   drawPlayers();
   [0, 1].forEach((i) => {
     const id = mine?.inv[i], it = id != null ? cfg.items[id] : null, el = $('slot' + i);
     el.classList.toggle('on', mine?.active === i);
-    el.textContent = `${i + 1}: ${it ? (it.kind === 'deed' ? `Torn deed "${it.label}"` : it.label) : '(empty)'}`;
+    el.textContent = `${i + 1}: ${it ? it.label : '(empty)'}`;
   });
   if (!nearTV() || ended || introOn) crtOpen = false;
   $('crt').classList.toggle('hide', !crtOpen);
-  // In-world clock: the round starts at 8:50 PM, buyers at 9:00.
-  const mins = Math.min(10, snap.t / 60);
-  const m = 50 + Math.floor(mins);
-  $('timer').textContent = `${m >= 60 ? '9:00' : '8:' + m} PM · buyers at 9:00`;
+  $('book').classList.toggle('hide', !crtOpen);
+  if (crtOpen) { const h = journalHtml(); if ($('book').dataset.h !== h) { $('book').innerHTML = h; $('book').dataset.h = h; } }
+  // In-world clock, just for the mood. No deadline anymore.
+  const m = 50 + Math.floor(snap.t / 60);
+  $('timer').textContent = `${m >= 60 ? Math.floor(m / 60) + 8 : 8}:${String(m % 60).padStart(2, '0')} PM · 13 Maple Court`;
   const lv = V.recentLevel(700);
   $('volWord').textContent = V.micStream ? `mic: ${lv ? V.volClass(lv) : 'quiet'}` : 'mic off: press Enter to type';
-
-  const nearBook = Math.hypot(me.x - BOOK.x, me.z - BOOK.z) < 2.6;
-  if (nearBook && !wasNearBook && !introOn) V.sfx.page();
-  wasNearBook = nearBook;
-  $('book').classList.toggle('hide', !nearBook || ended);
-  if (nearBook) { const h = bookHtml(); if ($('book').dataset.h !== h) { $('book').innerHTML = h; $('book').dataset.h = h; } }
-
-  const em = snap.emergency;
-  $('emerg').classList.toggle('hide', !em && !snap.held);
-  if (em) $('emerg').textContent = `EVERYONE SHOUT: "${em.line}" (${em.left}s)`;
-  else if (snap.held) $('emerg').textContent = `He's in the circle. Say: "${snap.evict}" (${snap.held}s)`;
+  // Vacuuming him: a progress bar while he's in the circle and someone's on him.
+  const suck = snap.ghost.suck || 0;
+  $('emerg').classList.toggle('hide', !(suck > 0) || ended);
+  if (suck > 0) $('emerg').textContent = `SUCKING HIM UP... ${'█'.repeat(Math.round(suck * 10))}${'░'.repeat(10 - Math.round(suck * 10))}`;
 
   // Mirrors what E does on the host (game.use): same order.
   let prompt = '';
@@ -936,24 +969,21 @@ function updateHud(lvl, loud, down) {
   if (!down && !ended && mine) {
     const hid = mine.hidden >= 0;
     const downed = snap.players.find((p) => p.down && p.id !== myId && d2(p) < 1.6);
-    const spot = SPOTS.findIndex((sp, i) => d2(sp) < 1.4 && !snap.items.some((it) => it.spot === i));
-    const it = snap.items.find((i) => !i.holder && !i.inBook && i.spot === null && d2(i) < 1.6);
+    const it = snap.items.find((i) => !i.holder && d2(i) < 1.6);
     const closet = CLOSETS.find((c) => Math.hypot(c.fx - me.x, c.fz - me.z) < 1.1 && !snap.players.some((p) => p.hidden === c.id));
     const door = DOORS.map((d) => [d, d2(d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];
     const full = mine.inv.every((id) => id != null);
     if (hid) prompt = 'E: get out · stay quiet in here, he hears you';
-    else if (crtOpen) prompt = 'E: stop staring at the monitor';
+    else if (crtOpen) prompt = 'E: close the monitor';
     else if (tvStatic && nearTV()) prompt = 'E: smack the monitor';
-    else if (nearTV()) prompt = 'E: look at the monitor';
+    else if (nearTV()) prompt = 'E: look at the monitor + journal';
     else if (downed) prompt = `E: wake up ${downed.name}`;
-    else if (held?.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
-    else if (held?.kind === 'offering' && spot >= 0) prompt = `Say it: "${offerLine(SPOTS[spot].name, held.label)}"`;
-    else if (it) prompt = full ? 'Both hands full. G drops what you\'re holding.' : `E: pick up ${cfg.items[it.id].kind === 'deed' ? 'torn deed' : cfg.items[it.id].label}`;
+    else if (it) prompt = full ? 'Both hands full. G drops what you\'re holding.' : `E: pick up ${cfg.items[it.id].label}`;
+    else if (held?.kind === 'offering' && d2(CIRCLE) < CIRCLE.r) prompt = 'G: drop it here to lure him';
     else if (closet) prompt = 'E: hide in the closet';
-    else if (door) prompt = `E: ${closed.has(door.id) ? 'open' : 'close'} the door`;
-    else if (!nearBook && d2(CIRCLE) < CIRCLE.r + 3) prompt = 'Stand by the book to read it.';
-    else if (inVan(me) && !mine.inv.some((id) => id != null)) prompt = 'Grab a flashlight and a walkie from the boxes.';
+    else if (door) prompt = door.id === FRONT_DOOR() && snap.locked ? 'Locked. He locked it.' : `E: ${closed.has(door.id) ? 'open' : 'close'} the door`;
+    else if (inVan(me) && !mine.inv.some((id) => id != null)) prompt = 'Grab a flashlight and some ghost gear.';
   }
   $('prompt').textContent = prompt;
-  $('held').textContent = '';
+  $('held').textContent = reading;
 }

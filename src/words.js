@@ -53,47 +53,6 @@ export const VERB = W(`
   repossess reupholster sanitize marinate garnish whisk sprinkle bury forgive summon unfriend mute
   block report delete recycle compost`);
 export const NUM = W('three four five six seven nine eleven twelve thirteen forty ninety hundred');
-const ALL = { noun: NOUN, plural: PLURAL, adj: ADJ, verb: VERB, num: NUM };
-
-// Fixed sentence shapes (the versatile base), filled with random words each round.
-const LINE_TEMPLATES = [
-  'by the {adj} {noun} and the {adj} {noun} we {verb} thee',
-  '{num} {adj} {plural} {verb} the {noun} of this house',
-  'let the {noun} grow {adj} and the {noun} grow {adj}',
-  'no {noun} shall {verb} us and no {plural} shall weep',
-  'we return the {adj} {noun} to the {adj} {noun}',
-  'as the {noun} is {adj} so shall the {noun} be {adj}',
-  'we {verb} the {plural} and we {verb} the {noun}',
-  'what the {noun} has {adj} the {noun} shall make {adj}',
-  'from the {noun} to the {noun} let all {plural} be {adj}',
-  '{num} {plural} for the {noun} and {num} {plural} for thee',
-  'hear us {adj} one we bring the {noun} and the {noun}',
-  'the {noun} remembers the {noun} remembers the {adj} {noun}',
-  'we were never here said the {adj} {noun} to the {noun}',
-  'unto the {noun} we {verb} and unto the {noun} we {verb}',
-  'neither {noun} nor {noun} nor {adj} {plural} shall keep thee',
-  'take thy {adj} {noun} and thy {num} {plural} and go',
-];
-const WHISPER_TEMPLATES = [
-  'hush now {adj} {noun} the {plural} are sleeping',
-  'quiet {noun} quiet {noun} the {adj} {plural} can hear you',
-  'soft as a {noun} we {verb} thee {adj} one',
-  'shh the {noun} is {adj} and so are the {plural}',
-  'sleep {adj} {noun} sleep among the {plural}',
-];
-// Said while he stands in the circle, after he's been called in.
-const EVICT_TEMPLATES = [
-  'begone for the {noun} is {adj}',
-  'out of this house and into the {noun}',
-  'take your {plural} and leave this {adj} house',
-  'this house is sold and the {noun} is {adj}',
-];
-const SHOUT_TEMPLATES = [
-  '{adj} {noun} {adj} {noun} get out',
-  'get out of the {noun} you {adj} {noun}',
-  '{num} {plural} say get out',
-];
-
 export function rng(seed) { // mulberry32
   let a = seed >>> 0;
   return () => {
@@ -105,30 +64,6 @@ export function rng(seed) { // mulberry32
   };
 }
 export const pick = (R, arr) => arr[Math.floor(R() * arr.length)];
-
-// Fill a template. crew = words the crew said this round, by part of speech: about half of the
-// slots reuse them when there are any. Returns the line and which words came from the crew.
-export function fill(R, tpl, crew = {}, used = new Set()) {
-  const fromCrew = [];
-  const text = tpl.replace(/\{(\w+)\}/g, (_, k) => {
-    const own = (crew[k] || []).filter((w) => !used.has(w));
-    let w;
-    if (own.length && R() < 0.5) { w = pick(R, own); fromCrew.push(w); }
-    else { let tries = 0; do w = pick(R, ALL[k]); while (used.has(w) && tries++ < 20); }
-    used.add(w);
-    return w;
-  });
-  return { text, fromCrew };
-}
-export const fillFrom = (R, list, crew, used) => fill(R, pick(R, list), crew, used);
-export const makeWhisper = (R, crew) => fillFrom(R, WHISPER_TEMPLATES, crew);
-export const makeEvict = (R, crew) => fillFrom(R, EVICT_TEMPLATES, crew);
-export const makeShout = (R) => fillFrom(R, SHOUT_TEMPLATES).text;
-export function makeRelay(R, n, crew) {
-  const pool = LINE_TEMPLATES.slice(), used = new Set(), out = [];
-  for (let i = 0; i < n; i++) out.push(fill(R, pool.splice(Math.floor(R() * pool.length), 1)[0], crew, used));
-  return out;
-}
 
 // His surname halves can come from the crew's waiver answers ("Basically Pretzels-Spiders").
 export function makeGhostName(R, waiverNouns = []) {
@@ -142,19 +77,12 @@ export const fullName = (g) => `${g.first} ${g.sur[0]}-${g.sur[1]}`;
 export const cap = (s) => s.replace(/(^|[\s-])\w/g, (m) => m.toUpperCase());
 
 // A waiver answer: one plain word, no slurs or profanity, and never a word that could be his
-// first name (it would end up in ritual lines). Returns the cleaned word, or null if rejected.
+// first name (it may become half his surname). Returns the cleaned word, or null if rejected.
 export function cleanWord(raw) {
   const w = String(raw ?? '').trim().toLowerCase();
   if (!/^[a-z]{2,14}$/.test(w)) return null;
   if (isOffensive(w) || FILLERS.includes(w) || Object.values(ALIASES).flat().includes(w)) return null;
   return w;
-}
-
-// Remember which list words the crew said, so rituals can echo them back.
-export function collectCrewWords(text, crew) {
-  for (const w of tokens(text)) for (const k of ['noun', 'plural', 'adj', 'verb'])
-    if (ALL[k].includes(w) && !(crew[k] ||= []).includes(w)) crew[k].push(w);
-  return crew;
 }
 
 const DIGITS = { 3: 'three', 4: 'four', 5: 'five', 6: 'six', 7: 'seven', 9: 'nine', 11: 'eleven', 12: 'twelve', 13: 'thirteen', 40: 'forty', 90: 'ninety', 100: 'hundred' };

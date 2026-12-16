@@ -30,10 +30,10 @@ game's name, characters, art or levels.
 - `src/house.js`: geometry, PS1 textures, props, item models, the ghost and player models.
 - `src/words.js`: word lists, name and phrase generators, fuzzy matching, `cleanWord`. Pure, self-tested.
 - `lib/wordfilter.js`: slur/profanity filter (`isOffensive`), the `obscenity` library bundled with esbuild.
-- `src/game.js`: host-side round state (steps, anger, ghost AI). Pure logic, no Three.js.
-- `src/voice.js`: mic level, speech recognition, text-to-speech.
+- `src/game.js`: host-side round state (ghost types, evidence, hunts, vac, journal). Pure logic, no Three.js.
+- `src/voice.js`: mic level, speech recognition, babble voices, synthesized sound effects.
 - `src/net.js`: PeerJS rooms, state sync, proximity voice calls.
-- `src/ghostlines.js`: ghost personalities (Gen Z, boomer, corporate, theatre kid) and reply triggers.
+- `src/ghostlines.js`: ghost personalities (Gen Z, boomer, corporate, theatre kid), reply triggers, spirit box answers.
 - `src/minimap.js`: corner minimap.
 - `test/selftest.mjs`: `node test/selftest.mjs` runs the logic checks.
 
@@ -73,25 +73,19 @@ game's name, characters, art or levels.
 - Saying the first name by accident escalates per round: 1st he appears in front of the speaker,
   2nd all lights die for 6s, 3rd+ he chases the speaker for 10s. He never steals held items (user: too annoying).
 - The book only shows the name as blanks with one letter; the first slip reveals it.
-- The one time you say it on purpose: step V, everyone inside the circle, someone says his full
-  name → he's held in the circle for 20s; step VI: say the evict line before he breaks free.
-  Calling with someone outside the circle counts as a slip. Breaking free = he chases the caller.
-- At anger level 2+ he parrots things players said earlier, via text-to-speech.
 
-## Round flow (first playable version)
-1. Find the two torn halves of the house deed (his surname) and bring them to the book.
-2. Put the 3 offerings (random household junk) on the 3 floor symbols, as the book's diagram says.
-3. Everyone stands in the circle and whispers the whisper line.
-4. Relay invocation: one line each, in order, and no one says two lines in a row (with 2+ players).
-5. Call him in by full name, everyone in the circle. 6. Say the evict line while he's held.
-7. Evicted → payout screen. Pay is based on time, ghost photos (F) and how angry he got.
+## Round flow (round 8)
+1. Dale's call (vote to skip). 2. Grab gear in the van. 3. Find evidence in his favorite room
+(thermometer, remote, spirit box, toy camera, flour; ruler for foot size). 4. Tick evidence and pick
+his type in the journal at the van monitor. 5. Drop any junk (offering) in the living-room circle;
+he comes to sniff it for 25s. 6. Hold click with the shop vac near him for 3s. Right type = win
+(payout screen), wrong type = he's spat out, +30 anger, instant hunt. Lose = everyone downed.
 
-## Anger (0–100, 4 levels)
-- 25 **Uneasy**: flicker, knocks. 50 **Disturbed**: knocks placed offerings off, parrots you.
-- 75 **Hunting**: the ghost chases the loudest player; a touch downs them. A teammate revives them by holding E.
-- 100 **You made it worse**: an emergency line everyone must SHOUT within 20s, or the crew is wiped.
-- Costs: slips +15/+20/+25, wrong offering spot +15, too loud in the whisper +15, line out of
-  order +10, photo flash +5, near-miss mishear +5, he breaks free +25. Decays slowly.
+## Anger (0–100) and hunts
+- Anger comes from slips (+15/+20/+25), wrong vac type (+30), insulting the spirit box (+5), photo
+  flashes (+2). Decays slowly. 100 = instant hunt, then back to 70. Shown only on the van monitor.
+- Hunts mostly come from low crew sanity (average below 50, more likely the lower it is; 45s grace,
+  25s cooldown). Target = lowest-sanity player in the house. Touch = downed; teammates revive with E.
 
 ## Ghost personality & minimap (round 4 decisions)
 - Each house rolls a personality. He talks (voice + subtitle, labeled '???' until his name is known) when:
@@ -170,6 +164,36 @@ game's name, characters, art or levels.
 - **Player list** top left (color, name, 📻/💀/🚪) with a client-side mute button per teammate.
   **L** frees the mouse without opening settings (click the game to re-lock). Key hints bottom left.
 - Clients send loudness relative to their own calibration (`V.level() / V.cal.normal`).
+
+## THE REWORK (round 8, 2026-12-16): evidence game, not a words game
+Playtest with friends: confusing, boring, nobody could say the ritual lines. Scrapped words as the
+main thing. Now a co-op ghost-hunting game (evidence → type → eviction), still ridiculous and still
+about not saying his name. User decisions:
+- **Goal**: collect evidence with junk gear, mark it in the journal on the van monitor, pick his type,
+  then the shared eviction: lure him into the ritual circle with his junk (any old offering dropped in
+  the circle) and suck him up with Dale's **shop vac**. Wrong type = he spits out angrier and an
+  **instant hunt**.
+- **5 gear + 6 types** (each type has 3 of 5 evidence), all junk-tier: meat thermometer (freezing),
+  TV remote with an LED taped on as the "EMF" (blinks 5), car-radio spirit box (answers questions),
+  toy camera (he shows up in photos), bag of flour (footprints). Plus a **ruler** to measure
+  whatever: mostly jokes, but measuring a footprint gives a real foot size that hints the type.
+- Type names: fake-scary but dumb. User liked "The Moaner", not "Spoopnik/Poltergeist-Lite/Mildew Wraith".
+- **Title fit = both**: his first name is still a filler word and saying it summons him (same slip
+  escalation), AND the gear can summon him (the spirit box blurts his name when asked).
+  His scratched-out HELLO name tag is somewhere in the house, half readable.
+- **Mic**: only name slips + simple spirit-box questions. No lines to recite anywhere.
+- **Pressure**: no timer and **no buyers** (removed). Sanity drives hunts: the lower the crew's sanity,
+  the more he hunts. Lights flash nonstop during a hunt. The front door locks during hunts; closets still work.
+- **He messes with the sale**: slams doors, throws junk, knocks the OPEN HOUSE sign over, orders
+  pizza on Dale's card. These are also where the "EMF" picks up.
+- **Voices**: no text-to-speech. Gibberish babble + subtitles (Dale crackly phone, ghost spooky).
+  The ghost's voice is **positional** and he **only talks in response** (to slips, things you say,
+  the spirit box, catching someone, being vacuumed), never random lines (parroting, chase taunts and
+  waiver roasts during chases are gone).
+- **Intro skip is a vote**: Space votes; more than half → skipped for everyone.
+- Gear-tier prep phase (rolling for how bad your gear is): user said "nvm for now".
+- Old ritual repurposed: book → evidence journal on the monitor; offerings → lure junk; deed,
+  whisper, relay, call-in and evict lines are gone.
 
 ## Parody bits
 - The ghost is a classic bedsheet ghost wearing a "HELLO my name is" sticker that's scratched out.

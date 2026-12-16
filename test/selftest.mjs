@@ -1,10 +1,9 @@
 // node test/selftest.mjs — checks the word matching and full rounds of game logic.
 import assert from 'node:assert/strict';
-import { cleanWord, score, saysName, wordEq, PASS, NEAR, rng, makeRelay, tokens, collectCrewWords,
-  NOUN, ADJ, PLURAL, VERB, FILLERS, fullName } from '../src/words.js';
-import { Game, offerLine, SANITY, QUIET } from '../src/game.js';
-import { PERSONAS, replyKind } from '../src/ghostlines.js';
-import { SPOTS, BOOK, CIRCLE, blocked, lootTiles, SPAWN, SYMBOLS, DOORS, CLOSETS, FRONT_DOOR, inVan, inHouse } from '../src/layout.js';
+import { cleanWord, score, saysName, wordEq, PASS, NEAR, tokens, NOUN, ADJ, PLURAL, VERB, FILLERS } from '../src/words.js';
+import { Game, SANITY, QUIET, TYPES, EVIDENCE } from '../src/game.js';
+import { PERSONAS, replyKind, boxKind } from '../src/ghostlines.js';
+import { CIRCLE, blocked, lootTiles, SPAWN, DOORS, CLOSETS, FRONT_DOOR, inVan, inHouse, tileAt } from '../src/layout.js';
 
 // Word lists: big, no duplicates, and never containing a possible first name.
 assert.ok(NOUN.length > 200 && ADJ.length > 100 && PLURAL.length > 50 && VERB.length > 40);
@@ -24,77 +23,90 @@ assert.ok(!saysName('the waiter is here', 'wait'), 'short names need an exact hi
 assert.ok(wordEq('anyways', 'anyway') && !wordEq('cat', 'hat'));
 assert.equal(tokens('Pickle-Lantern!').join(' '), 'pickle lantern');
 
-// Lines vary a lot: 20 rounds of relay lines are nearly all different.
-const seen = new Set();
-for (let s = 0; s < 20; s++) for (const l of makeRelay(rng(s), 3, {})) seen.add(l.text);
-assert.ok(seen.size >= 58, `only ${seen.size} distinct lines`);
-
-// Crew words come back: what players said shows up in later lines.
-const crew = collectCrewWords('this house has a creepy toaster and a soggy sandwich', {});
-assert.deepEqual(crew.noun.sort(), ['sandwich', 'toaster']);
-const echo = makeRelay(rng(1), 6, crew);
-assert.ok(echo.some((l) => l.fromCrew.length), 'some crew words echoed');
 
 // Layout sanity.
 assert.ok(!blocked(SPAWN.x, SPAWN.z));
-for (const s of SPOTS) assert.ok(!blocked(s.x, s.z));
+assert.ok(!blocked(CIRCLE.x, CIRCLE.z));
 assert.ok(lootTiles().length > 40);
 
-// A full round, played perfectly by two players.
-const g = new Game(1234, ['A', 'B']);
-const P = g.players;
-const goTo = (id, pt) => { P[id].x = pt.x; P[id].z = pt.z; };
-g.update(0.1);
-assert.equal(g.whisper, null, 'whisper page not written yet');
-for (const it of g.items.filter((i) => i.kind === 'deed')) { goTo('A', it); g.use('A'); goTo('A', BOOK); g.use('A'); }
-g.wanted.forEach((id, s) => { goTo('A', g.items[id]); g.use('A'); goTo('A', SPOTS[s]); g.use('A'); assert.equal(g.items[id].spot, null, 'E alone does not place'); g.say('A', offerLine(SYMBOLS[s], g.items[id].label), 'normal'); });
-assert.equal(g.step, 1);
-g.update(0.1);
-assert.ok(g.whisper && !g.lines);
+// Ghost types: 3 of the 5 evidence each, no two types alike; footprint types have a foot size.
+const combos = new Set();
+for (const [k, t] of Object.entries(TYPES)) {
+  assert.equal(new Set(t.ev).size, 3, k); assert.ok(t.ev.every((e) => EVIDENCE[e]), k);
+  combos.add([...t.ev].sort().join()); if (t.ev.includes('prints')) assert.ok(t.foot > 0, k);
+}
+assert.equal(combos.size, Object.keys(TYPES).length, 'every type has its own evidence set');
+const asType = (seed, type, ids = ['A']) => { const x = new Game(seed, ids); x.type = type; x.temps[x.room] = x.has('cold') ? -1 : 8; return x; };
+const inRoom = (x, p) => Object.assign(p, { x: x.home[0].x, z: x.home[0].z });
+const hold = (x, p, kind) => { const it = x.items.find((i) => i.kind === kind); x.give(p, it); return it; };
 
-goTo('A', CIRCLE); goTo('B', CIRCLE);
-const before = g.anger;
-g.say('A', g.whisper.text, 'normal');
-assert.ok(g.anger > before && g.whisperDone.size === 0, 'loud whisper is punished');
-g.say('A', g.whisper.text, 'whisper'); g.say('B', g.whisper.text, 'whisper');
-assert.equal(g.step, 2);
-assert.ok(g.lines.length === 3 && g.lines.every((l) => !saysName(l.text, g.ghostName.first)));
+// Thermometer: his room is freezing only for cold types.
+for (let sd = 0; sd < 20; sd++) { const x = new Game(sd, ['A']); assert.equal(x.temps[x.room] < 0, x.has('cold'), `seed ${sd}`); }
 
-g.say('A', g.lines[0].text, 'normal');
-const angry = g.anger;
-g.say('A', g.lines[1].text, 'normal');
-assert.ok(g.anger > angry && g.relayIdx === 1, 'two lines in a row is punished');
-g.say('B', g.lines[1].text, 'normal');
-g.say('A', g.lines[2].text, 'normal');
-assert.equal(g.step, 3);
+// Spirit box: answers simple questions near him, only for box types. Asking his name makes it say it.
+assert.equal(boxKind('where are you'), 'where'); assert.equal(boxKind("what's your name"), 'name'); assert.equal(boxKind('nice kitchen'), null);
+for (const type of ['moaner', 'peeper']) {
+  const x = asType(2, type), A = x.players.A; x.ghostName.first = 'literally';
+  hold(x, A, 'box'); inRoom(x, A); Object.assign(x.ghost, { x: A.x, z: A.z });
+  let ok = 0;
+  for (let i = 0; i < 12; i++) { x.t += 4; x.say('A', 'where are you', 'normal'); ok += x.flush().filter((e) => e.type === 'box' && e.ok).length; }
+  assert.equal(ok > 0, type === 'moaner', `${type} spirit box`);
+}
+const nb = asType(2, 'moaner'), NA = nb.players.A; nb.ghostName.first = 'literally';
+hold(nb, NA, 'box'); inRoom(nb, NA); Object.assign(nb.ghost, { x: NA.x, z: NA.z });
+for (let i = 0; i < 12 && !nb.stats.summons; i++) { nb.t += 4; nb.say('A', "what's your name", 'normal'); }
+assert.ok(nb.stats.summons === 1 && nb.nameKnown, 'the spirit box saying his name summons him');
 
-// Calling him in with someone outside the circle counts as an accidental summon.
-goTo('B', SPAWN);
-g.say('A', fullName(g.ghostName), 'normal');
-assert.equal(g.step, 3); assert.equal(g.stats.summons, 1);
-goTo('B', CIRCLE);
-g.say('A', fullName(g.ghostName), 'normal');
-assert.equal(g.step, 4, 'everyone in the circle: he is held');
-assert.equal(g.stats.summons, 1, 'calling him on purpose is not a summon');
-g.update(0.1);
-assert.ok(g.evict);
-g.say('B', g.evict.text, 'normal');
-assert.equal(g.phase, 'won');
-assert.ok(g.payout().total > 0);
+// Flour: footprints only for print types. The ruler measures a footprint for real.
+for (const type of ['snacker', 'sulker']) {
+  const x = asType(3, type), A = x.players.A;
+  hold(x, A, 'flour'); inRoom(x, A); x.useGear('A');
+  Object.assign(x.ghost, { x: x.flour[0].x, z: x.flour[0].z }); x.update(0.1);
+  assert.equal(x.flour[0].prints, type === 'snacker', `${type} prints`);
+  if (type === 'snacker') {
+    x.drop('A'); hold(x, A, 'ruler'); x.useGear('A');
+    assert.ok(x.flush().some((e) => e.type === 'msg' && e.text.includes('14 in')), 'ruler reads the foot size');
+  }
+}
+// Toy camera: an invisible photo type still shows up as a smudge in front of you.
+for (const type of ['peeper', 'moaner']) {
+  const x = asType(4, type), A = x.players.A;
+  hold(x, A, 'camera'); inRoom(x, A); A.ry = 0; Object.assign(x.ghost, { x: A.x, z: A.z - 1.5, vis: 0 });
+  if (blocked(A.x, A.z - 1.5)) continue;
+  x.useGear('A');
+  assert.equal(x.flush().some((e) => e.type === 'photoGhost'), type === 'peeper', `${type} photo`);
+}
 
-// Too slow to evict: he breaks free and chases the caller.
-const k = new Game(77, ['A']);
-k.deeds = 2; k.wanted.forEach((id, s) => Object.assign(k.items[id], { spot: s }));
-k.whisperDone.add('A'); k.update(0.1); k.relayIdx = k.lines.length; k.update(0.1);
-k.players.A.x = CIRCLE.x; k.players.A.z = CIRCLE.z;
-k.say('A', fullName(k.ghostName), 'normal');
-assert.equal(k.ghost.mode, 'held');
-for (let i = 0; i < 205; i++) k.update(0.1);
-assert.equal(k.ghost.mode, 'chase'); assert.equal(k.step, 3);
+// Journal: only from the van.
+const j = new Game(5, ['A']);
+j.journalEv('A', 'cold', true); assert.ok(j.journal.ev.has('cold'));
+j.journalType('A', 'moaner'); assert.equal(j.journal.type, 'moaner');
+Object.assign(j.players.A, { x: CIRCLE.x, z: CIRCLE.z }); j.journalType('A', 'sulker');
+assert.equal(j.journal.type, 'moaner', 'no journal outside the van');
+
+// Eviction: junk in the circle lures him; the vac on the right setting wins, the wrong one starts a hunt.
+function lureAndVac(type, pickType) {
+  const x = asType(6, type, ['A', 'B']), A = x.players.A, B = x.players.B;
+  if (pickType) x.journal.type = pickType;
+  const bait = x.items.find((i) => i.kind === 'offering'); Object.assign(bait, { x: CIRCLE.x, z: CIRCLE.z });
+  hold(x, A, 'vac'); Object.assign(A, { x: CIRCLE.x + 2, z: CIRCLE.z });
+  for (let i = 0; i < 400 && !x.ghost.until; i++) x.update(0.1);
+  assert.ok(x.ghost.mode === 'lured' && x.ghost.vis, 'he came for the junk');
+  x.vac('A', true);
+  for (let i = 0; i < 40 && x.phase === 'play' && x.ghost.mode === 'lured'; i++) x.update(0.1);
+  return x;
+}
+assert.equal(lureAndVac('sulker', 'sulker').phase, 'won');
+const wrongV = lureAndVac('sulker', 'moaner');
+assert.ok(wrongV.phase === 'play' && wrongV.ghost.mode === 'chase' && wrongV.stats.wrong === 1, 'wrong type: instant hunt');
+const noType = lureAndVac('sulker', null);
+assert.ok(noType.phase === 'play' && noType.ghost.mode === 'lured', 'no type picked: the vac does nothing');
+assert.ok(lureAndVac('moaner', 'moaner').payout().total > 0);
 
 // Accidental summons escalate: appears, then blackout, then chases the speaker.
 const e = new Game(5, ['A', 'B']);
 const name = e.ghostName.first;
+Object.assign(e.players.A, { x: CIRCLE.x, z: CIRCLE.z }); Object.assign(e.players.B, { x: CIRCLE.x, z: CIRCLE.z - 1 });
 e.say('A', `I ${name} love it`, 'normal');
 assert.equal(e.ghost.mode, 'summoned');
 let ev = e.flush().find((x) => x.type === 'summon'); assert.equal(ev.n, 1);
@@ -104,37 +116,29 @@ e.say('B', `${name} again`, 'normal');
 assert.equal(e.ghost.mode, 'chase'); assert.equal(e.ghost.target, 'B');
 assert.equal(e.anger, 15 + 20 + 25);
 
-// Wrong offering spot throws it away and angers him.
-const h = new Game(99, ['A']);
-const wrong = h.wanted[1];
-h.players.A.x = h.items[wrong].x; h.players.A.z = h.items[wrong].z; h.use('A');
-h.players.A.x = SPOTS[0].x; h.players.A.z = SPOTS[0].z; h.say('A', offerLine(SYMBOLS[0], h.items[wrong].label), 'normal');
-assert.equal(h.items[wrong].spot, null);
-assert.equal(h.anger, 15);
-
-// Full anger: emergency, then the crew is wiped if nobody shouts.
-h.anger = 100; h.update(0.1);
-assert.ok(h.emergency);
-for (let i = 0; i < 250 && h.phase === 'play'; i++) h.update(0.1);
-assert.equal(h.phase, 'lost');
+// Intro skip is a vote: more than half.
+const sv = new Game(1, ['A', 'B', 'C']);
+sv.skip('A'); assert.ok(!sv.flush().some((x) => x.type === 'skipIntro'));
+sv.skip('A'); sv.skip('B'); assert.ok(sv.flush().some((x) => x.type === 'skipIntro'));
+const solo = new Game(1, ['A']); solo.skip('A'); assert.ok(solo.flush().some((x) => x.type === 'skipIntro'));
 
 // Ghost personalities: every persona has every kind of line, and replies fire on keywords.
-const kinds = ['summon', 'chase', 'caught', 'called', 'broke', 'evicted', 'wrongSpot', 'loudWhisper'];
 for (const [name, p] of Object.entries(PERSONAS)) {
-  for (const k of kinds) assert.ok(p[k]?.length, `${name}.${k}`);
+  for (const k of ['summon', 'caught', 'evicted', 'wrongVac']) assert.ok(p[k]?.length, `${name}.${k}`);
   assert.equal(p.summon.length, 3, `${name} has 3 summon tiers`);
   for (const k of ['dontKill', 'myMan', 'scared', 'whoThere', 'love', 'help', 'whatWas', 'ghost', 'hello', 'sorry']) assert.ok(p.replies[k]?.length, `${name}.replies.${k}`);
 }
 assert.equal(replyKind("that's my man right there"), 'myMan');
 assert.equal(replyKind('please dont kill me'), 'dontKill');
 assert.equal(replyKind('nice kitchen'), null);
-assert.equal(replyKind('who is there'), 'whoThere'); assert.equal(replyKind("who's that"), 'whoThere');
 const r = new Game(11, ['A']);
 r.ghostName.first = 'literally'; // make sure the test sentence isn't his name
 r.say('A', "that's my man", 'normal');
 assert.ok(r.flush().some((x) => x.type === 'ghostSay'), 'he answers');
 r.say('A', 'who is there', 'normal');
 assert.ok(!r.flush().some((x) => x.type === 'ghostSay'), 'replies have a cooldown');
+for (let i = 0; i < 600; i++) r.update(0.1);
+assert.ok(!r.flush().some((x) => x.type === 'ghostSay'), 'he never talks unprompted');
 
 // Items get spotted only in the flashlight beam with no wall between.
 const v = new Game(3, ['A']);
@@ -154,22 +158,9 @@ assert.equal(cleanWord('literally'), null, 'never one of his possible first name
 assert.equal(cleanWord('x'), null);
 const wv = new Game(8, ['A'], { A: { words: ['Takis', 'spiders', 'two words', 'sleepy', 'extra'] } });
 assert.deepEqual(wv.forms.A, ['takis', 'spiders', 'sleepy'], 'max 4 words, bad ones dropped');
-assert.ok(wv.crew.noun.includes('spiders') && wv.crew.adj.includes('sleepy'), 'known adjectives go to adjective slots');
 const bad = new Game(8, ['A'], { A: { words: ['fuck', 'shit'] } });
 assert.deepEqual(bad.forms.A, [], 'host re-checks the waiver');
 assert.equal(new Game(8, ['A'], { A: 'junk' }).forms.A.length, 0, 'malformed form ignored');
-let used = 0;
-for (let sd = 0; sd < 30; sd++) {
-  const x = new Game(sd, ['A'], { A: { words: ['takis', 'spiders', 'laptop', 'sleepy'] } });
-  x.deeds = 2; x.wanted.forEach((id, s) => Object.assign(x.items[id], { spot: s })); x.update(0.1);
-  x.whisperDone.add('A'); x.update(0.1);
-  const all = [x.whisper.text, ...x.lines.map((l) => l.text), ...x.ghostName.sur].join(' ');
-  if (/takis|spiders|laptop|sleepy/.test(all)) used++;
-}
-assert.ok(used >= 25, `waiver words used in only ${used}/30 rounds`);
-wv.players.A.name = 'Alex';
-assert.ok(wv.waiverTaunt(wv.players.A));
-assert.ok(/takis|spiders|sleepy/.test(wv.flush().find((e) => e.type === 'ghostSay').text), 'roast uses their word');
 assert.ok(wv.config().waiverQuote.word);
 
 // Player looks from the menu are untrusted: clamped on the host.
@@ -184,7 +175,8 @@ const vg = new Game(5, ['A', 'B']);
 assert.ok(inVan(vg.players.A) && !inHouse(vg.players.A));
 assert.ok(lootTiles().every(inHouse));
 assert.equal(vg.items.filter((i) => i.kind === 'flashlight').length, 4);
-assert.ok(vg.items.filter((i) => i.kind !== 'deed' && i.kind !== 'offering').every(inVan), 'gear starts in the van');
+assert.ok(vg.items.filter((i) => i.kind !== 'nametag' && i.kind !== 'offering').every(inVan), 'gear starts in the van');
+for (const k of ['thermo', 'emf', 'box', 'camera', 'flour', 'ruler', 'vac']) assert.equal(vg.items.filter((i) => i.kind === k).length, 1, k);
 
 // Two slots: pick up a flashlight and a walkie; a third item won't fit; G drops the active one.
 const A = vg.players.A, gear = (k, n = 0) => vg.items.filter((i) => i.kind === k)[n];
@@ -214,21 +206,27 @@ const fl = sg.items.find((i) => i.kind === 'flashlight'); sg.give(sa, fl); sa.sa
 for (let i = 0; i < 100; i++) sg.update(0.1);
 assert.ok(50 - sa.sanity < darkLoss, 'a flashlight in hand slows the drain');
 
-// Out of sanity: he hunts that player. The van is safe; so is a closet, if you keep quiet.
+// Low sanity: he hunts (the lowest-sanity player in the house). The front door locks.
+// The van is safe; so is a closet, if you keep quiet.
 const hg = new Game(7, ['A']), ha = hg.players.A;
-Object.assign(ha, { x: CIRCLE.x, z: CIRCLE.z - 2.5, sanity: 0 }); hg.t = 31;
-const hev = hg.update(0.1);
-assert.equal(hg.ghost.mode, 'chase'); assert.equal(hg.ghost.target, 'A');
-assert.ok(hev.some((e) => e.type === 'hunt'));
+Object.assign(ha, { x: CIRCLE.x, z: CIRCLE.z - 2.5, sanity: 0 }); hg.t = SANITY.grace + 1;
+let hunted = false;
+for (let i = 0; i < 600 && !hunted; i++) { ha.sanity = 0; hunted = hg.update(0.1).some((e) => e.type === 'hunt'); }
+assert.ok(hunted && hg.ghost.target === 'A', 'low sanity starts a hunt');
+assert.ok(hg.locked, 'front door locks during a hunt');
+const fdoor = DOORS[FRONT_DOOR()]; const keep = { x: ha.x, z: ha.z };
+Object.assign(ha, { x: fdoor.x, z: fdoor.z - 1.6 }); hg.use('A'); assert.ok(!hg.open.has(fdoor.id), 'locked');
+Object.assign(ha, keep);
 const c0 = CLOSETS[0]; Object.assign(ha, { x: c0.fx, z: c0.fz }); hg.use('A');
 assert.equal(ha.hidden, 0);
 ha.loud = 0.2; Object.assign(hg.ghost, { x: c0.x + 0.5, z: c0.z, mode: 'chase', target: 'A', until: hg.t + 10 });
 for (let i = 0; i < 20; i++) hg.update(0.1);
-assert.ok(!ha.down, 'quiet in a closet: safe'); assert.notEqual(hg.ghost.mode, 'chase');
-ha.loud = QUIET + 0.5; Object.assign(hg.ghost, { x: c0.x + 1.5, z: c0.z, mode: 'chase', target: 'A', until: hg.t + 10 });
+assert.ok(!ha.down, 'quiet in a closet: safe'); assert.notEqual(hg.ghost.mode, 'chase'); assert.ok(!hg.locked, 'unlocks after');
+ha.sanity = 100; ha.loud = QUIET + 0.5; Object.assign(hg.ghost, { x: c0.x + 1.5, z: c0.z, mode: 'chase', target: 'A', until: hg.t + 10 });
 for (let i = 0; i < 20; i++) hg.update(0.1);
 assert.ok(ha.down && ha.hidden === -1, 'loud in a closet: found');
-const vg2 = new Game(8, ['A']); vg2.anger = 80; vg2.players.A.loud = 2;
-vg2.update(0.1); assert.notEqual(vg2.ghost.mode, 'hunt', 'he never hunts someone in the van');
+const vg2 = new Game(8, ['A']); vg2.anger = 80; vg2.players.A.loud = 2; vg2.t = 100;
+for (let i = 0; i < 100; i++) vg2.update(0.1);
+assert.notEqual(vg2.ghost.mode, 'chase', 'he never hunts someone in the van');
 
 console.log('selftest ok');

@@ -70,7 +70,9 @@ export function startRecognition(onText, onState) {
 }
 export function stopRecognition() { wanted = false; try { rec?.stop(); } catch {} }
 
-// Text-to-speech: the ghost (slow, low) and the realtor (fast, chipper).
+// Voices are gibberish babble, not text-to-speech (user: TTS sounded way too robotic). The words
+// are in the subtitles. Dale: fast and chipper through a crackly phone. Ghost: low, wobbly, echoey,
+// coming from where he is. Spirit box: the ghost through a car radio.
 // While the game itself is talking, ignore what the mic hears (no headphones = it hears itself).
 export let ttsUntil = 0;
 // Player volume settings (0..1), set from the settings menu.
@@ -79,21 +81,64 @@ export function setVolumes(v) {
   Object.assign(vol, v);
   out.gain.setTargetAtTime(0.6 * vol.master, ctx.currentTime, 0.05);
   team.gain.setTargetAtTime(vol.master * vol.team, ctx.currentTime, 0.05);
+  voiceBus.gain.setTargetAtTime(vol.master * vol.voices, ctx.currentTime, 0.05);
   music?.bus.gain.setTargetAtTime(0.16 * vol.music, ctx.currentTime, 0.05);
 }
-export function speak(text, who, onEnd) {
-  if (!window.speechSynthesis) return;
-  ttsUntil = performance.now() + 30000;
-  const u = new SpeechSynthesisUtterance(text.replace(/\p{Extended_Pictographic}/gu, '')); // emoji stay in subtitles only
-  if (who === 'ghost') { u.pitch = 0.2; u.rate = 0.85; u.volume = vol.master * vol.voices; }
-  else { u.pitch = 1.5; u.rate = 1.15; u.volume = 0.9 * vol.master * vol.voices; }
-  u.onend = u.onerror = () => { ttsUntil = performance.now() + 800; onEnd?.(); };
-  speechSynthesis.speak(u);
+const VOWELS = [[800, 1200], [400, 2000], [300, 2300], [450, 800], [325, 700]]; // a e i o u formants
+const VOICES = {
+  realtor: { base: 210, syl: 0.085, wave: 'sawtooth', spread: 0.35 },
+  ghost: { base: 92, syl: 0.17, wave: 'triangle', spread: 0.25, wobble: 6 },
+  box: { base: 130, syl: 0.13, wave: 'sawtooth', spread: 0.3 },
+};
+// at: { x, z } makes it positional (the ghost). Returns how long it talks, in seconds.
+export function speak(text, who, onEnd, at) {
+  const v = VOICES[who] || VOICES.ghost, t0 = ctx.currentTime + 0.05;
+  const words = text.replace(/\p{Extended_Pictographic}/gu, '').split(/\s+/).filter(Boolean).length;
+  const n = Math.max(2, Math.min(40, Math.round(words * 1.6)));
+  // The chain: syllables -> character filter -> (positional) -> voice volume.
+  const bus = ctx.createGain(); bus.gain.value = 0.5;
+  let end = bus;
+  if (who === 'realtor' || who === 'box') { // phone / car radio band
+    const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter();
+    hp.type = 'highpass'; hp.frequency.value = who === 'box' ? 600 : 450; lp.type = 'lowpass'; lp.frequency.value = who === 'box' ? 2200 : 3200;
+    end.connect(hp).connect(lp); end = lp;
+  }
+  if (who === 'ghost') { // echo in an empty house
+    const d = ctx.createDelay(1), fb = ctx.createGain(), mix = ctx.createGain();
+    d.delayTime.value = 0.23; fb.gain.value = 0.35;
+    end.connect(mix); end.connect(d).connect(fb).connect(d); d.connect(mix); end = mix;
+  }
+  if (at) {
+    const pan = ctx.createPanner();
+    Object.assign(pan, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 2, rolloffFactor: 1.2, maxDistance: 40 });
+    pan.positionX.value = at.x; pan.positionY.value = 1.4; pan.positionZ.value = at.z;
+    end.connect(pan); end = pan;
+  }
+  end.connect(voiceBus);
+  let t = t0;
+  for (let i = 0; i < n; i++) {
+    const len = v.syl * (0.7 + Math.random() * 0.6), [f1, f2] = VOWELS[(Math.random() * 5) | 0];
+    const o = ctx.createOscillator(); o.type = v.wave;
+    const f = v.base * (1 - v.spread / 2 + Math.random() * v.spread) * (i === n - 1 && /\?$/.test(text) ? 1.3 : 1); // questions go up
+    o.frequency.setValueAtTime(f, t); o.frequency.linearRampToValueAtTime(f * (0.9 + Math.random() * 0.2), t + len);
+    if (v.wobble) { const lfo = ctx.createOscillator(), lg = ctx.createGain(); lfo.frequency.value = v.wobble; lg.gain.value = f * 0.04; lfo.connect(lg).connect(o.frequency); lfo.start(t); lfo.stop(t + len); }
+    const g = ctx.createGain();
+    for (const [ff, q] of [[f1, 6], [f2, 9]]) { const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = ff; bp.Q.value = q; o.connect(bp).connect(g); }
+    env(g, t, 0.015, 1.4, len).connect(bus);
+    o.start(t); o.stop(t + len + 0.02);
+    t += len + (Math.random() < 0.15 ? 0.09 : 0.012); // little pauses between "words"
+  }
+  if (who === 'box' || who === 'realtor') { const s = noise(t - t0 + 0.2), g = ctx.createGain(); g.gain.value = who === 'box' ? 0.08 : 0.025; s.connect(g).connect(end === bus ? bus : voiceBus); s.start(t0); }
+  const dur = t - t0;
+  ttsUntil = Math.max(ttsUntil, performance.now() + dur * 1000 + 600);
+  if (onEnd) setTimeout(onEnd, dur * 1000 + 150);
+  return dur;
 }
 
 // --- sound effects ---
 const out = ctx.createGain(); out.gain.value = 0.6; out.connect(ctx.destination);
 export const team = ctx.createGain(); team.connect(ctx.destination); // teammates' voice chat
+const voiceBus = ctx.createGain(); voiceBus.connect(ctx.destination); // Dale, the ghost, the spirit box
 function noise(sec) {
   const b = ctx.createBuffer(1, ctx.sampleRate * sec, ctx.sampleRate);
   const d = b.getChannelData(0);
@@ -217,6 +262,39 @@ export const sfx = {
     bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 1.5;
     n.connect(bp); env(bp, t, 0.005, 0.3, 0.12).connect(out); n.start(t);
   },
+  moan(at) { // The Moaner, from wherever he is
+    const t = ctx.currentTime, o = ctx.createOscillator(), lp = ctx.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(110, t); o.frequency.linearRampToValueAtTime(70, t + 2.2);
+    lp.type = 'lowpass'; lp.frequency.value = 500; o.connect(lp);
+    env(lp, t, 0.6, 0.5, 2.4).connect(placed(at)); o.start(t); o.stop(t + 2.5);
+  },
+  breath() { // over the walkies. Gross.
+    const t = ctx.currentTime;
+    for (const [d, f] of [[0, 900], [1.1, 700]]) {
+      const n = noise(1), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 0.8;
+      n.connect(bp); env(bp, t + d, 0.35, 0.5, 0.9).connect(out); n.start(t + d);
+    }
+  },
+  boxStatic(at) { // car radio sweeping stations: kssh-kssh
+    const t = ctx.currentTime;
+    for (let i = 0; i < 4; i++) {
+      const n = noise(0.2), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1500 + Math.random() * 2000;
+      n.connect(bp); env(bp, t + i * 0.18, 0.01, 0.35, 0.15).connect(placed(at)); n.start(t + i * 0.18);
+    }
+  },
+  beep(hz = 1800, gain = 0.15) { // thermometer / remote
+    const t = ctx.currentTime, o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = hz;
+    env(o, t, 0.003, gain, 0.07).connect(out); o.start(t); o.stop(t + 0.08);
+  },
+  poof() { // flour
+    const t = ctx.currentTime, n = noise(0.4), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+    n.connect(lp); env(lp, t, 0.02, 0.8, 0.35).connect(out); n.start(t);
+  },
+  slurp() { // he goes into the vac
+    const t = ctx.currentTime, o = ctx.createOscillator(); o.type = 'sawtooth';
+    o.frequency.setValueAtTime(600, t); o.frequency.exponentialRampToValueAtTime(60, t + 0.9);
+    env(o, t, 0.02, 0.5, 1).connect(out); o.start(t); o.stop(t + 1);
+  },
   thud() {
     const o = ctx.createOscillator(), t = ctx.currentTime;
     o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.3);
@@ -317,4 +395,26 @@ export function setHiss(level) {
     src.connect(bp).connect(hiss).connect(out); src.start();
   }
   hiss.gain.setTargetAtTime(level, ctx.currentTime, 0.05);
+}
+
+// A sound that comes from somewhere in the house.
+function placed(at) {
+  if (!at) return out;
+  const pan = ctx.createPanner();
+  Object.assign(pan, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 2, rolloffFactor: 1.2, maxDistance: 40 });
+  pan.positionX.value = at.x; pan.positionY.value = 1.4; pan.positionZ.value = at.z;
+  pan.connect(out); return pan;
+}
+// Dale's shop vac: a whiny motor while you hold it on. Pitch climbs while it's sucking something.
+let vacNode = null;
+export function setVac(on, sucking = 0) {
+  if (on && !vacNode) {
+    const o = ctx.createOscillator(), n = noise(2), lp = ctx.createBiquadFilter(), g = ctx.createGain();
+    o.type = 'sawtooth'; o.frequency.value = 140; n.loop = true; lp.type = 'lowpass'; lp.frequency.value = 1400;
+    o.connect(lp); n.connect(lp); lp.connect(g).connect(out); g.gain.value = 0;
+    g.gain.setTargetAtTime(0.18, ctx.currentTime, 0.1); o.start(); n.start();
+    vacNode = { o, n, g };
+  }
+  if (!on && vacNode) { const v = vacNode; vacNode = null; v.g.gain.setTargetAtTime(0, ctx.currentTime, 0.08); setTimeout(() => { v.o.stop(); v.n.stop(); }, 400); }
+  if (vacNode) vacNode.o.frequency.setTargetAtTime(140 + sucking * 260, ctx.currentTime, 0.1);
 }

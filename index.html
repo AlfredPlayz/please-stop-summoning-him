@@ -32,7 +32,7 @@
   #slots .slot.on { border-color: #e8d860; color: #fff; }
   #hints { position: absolute; left: 12px; bottom: 74px; color: #777; font-size: 11px; }
   #slats { position: fixed; inset: 0; z-index: 2; pointer-events: none; background: repeating-linear-gradient(180deg, #000 0 26px, transparent 26px 40px); }
-  #crt { background: #061006; position: fixed; left: 50%; top: 10%; transform: translateX(-50%); width: min(480px, 80vw); aspect-ratio: 4/3; image-rendering: pixelated; border: 14px solid #3a362e; border-radius: 18px; box-shadow: 0 0 0 3px #111, 0 0 40px rgba(80,255,80,.15); z-index: 3; pointer-events: none; }
+  #crt { background: #061006; position: fixed; left: 3vw; top: 12%; width: min(480px, 46vw); aspect-ratio: 4/3; image-rendering: pixelated; border: 14px solid #3a362e; border-radius: 18px; box-shadow: 0 0 0 3px #111, 0 0 40px rgba(80,255,80,.15); z-index: 3; pointer-events: none; }
   #timer { position: absolute; top: 12px; right: 12px; color: #aaa; }
   #room { position: absolute; top: 30px; right: 12px; color: #777; }
   #mic { position: absolute; left: 12px; bottom: 12px; }
@@ -106,16 +106,18 @@
   #flash { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 3; }
   #down { position: fixed; inset: 0; background: radial-gradient(transparent 20%, rgba(90,0,0,.85)); z-index: 3; pointer-events: none; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #fcc; }
   /* book */
-  #book { position: fixed; right: 16px; top: 50%; transform: translateY(-50%); width: min(440px, 46vw); background: #d9ccaa; color: #2a1d10; padding: 18px 20px; z-index: 4; font-family: Georgia, serif; box-shadow: 6px 6px 0 #000; max-height: 90vh; overflow: auto; }
+  #book { position: fixed; right: 16px; top: 50%; transform: translateY(-50%); width: min(420px, 46vw); pointer-events: auto; background: #d9ccaa; color: #2a1d10; padding: 18px 20px; z-index: 4; font-family: Georgia, serif; box-shadow: 6px 6px 0 #000; max-height: 90vh; overflow: auto; }
   #book h3 { margin: 0; font-size: 20px; text-align: center; letter-spacing: 1px; }
   #book .sub { text-align: center; font-style: italic; font-size: 12px; margin-bottom: 10px; }
   #book .step { margin: 10px 0; }
   #book .done { text-decoration: line-through; opacity: .5; }
   #book .line { margin: 4px 0 4px 14px; font-style: italic; }
   #book .now { background: rgba(160,20,20,.18); }
-  #book .redact { background: #2a1d10; color: transparent; }
   #book .name { font-weight: bold; color: #7a0a0a; }
-  #book u { text-decoration-color: #a01818; text-decoration-thickness: 2px; }
+  #book button { font: inherit; font-size: 13px; background: #efe4c6; color: #2a1d10; border: 1px solid #7a6a4a; padding: 3px 8px; margin: 2px; text-align: left; }
+  #book button[aria-pressed="true"] { background: #2a1d10; color: #efe4c6; }
+  #book button.no { opacity: .35; text-decoration: line-through; }
+  #book .tip { font-size: 12px; font-style: italic; margin: 2px 0 8px 4px; }
   #typebox { position: fixed; left: 50%; bottom: 100px; transform: translateX(-50%); width: min(560px, 90vw); z-index: 5; }
   #typebox input { width: 100%; }
   #end table { width: 100%; border-collapse: collapse; margin: 10px 0; }
@@ -125,15 +127,15 @@
 <!-- ?v= stamps make browsers fetch fresh files after each push. Bump them all before pushing. -->
 <script type="importmap">{ "imports": {
   "three": "./lib/three.module.js",
-  "./src/game.js": "./src/game.js?v=1797387361",
-  "./src/ghostlines.js": "./src/ghostlines.js?v=1797387361",
-  "./src/house.js": "./src/house.js?v=1797387361",
-  "./src/layout.js": "./src/layout.js?v=1797387361",
-  "./src/minimap.js": "./src/minimap.js?v=1797387361",
-  "./src/net.js": "./src/net.js?v=1797387361",
-  "./src/voice.js": "./src/voice.js?v=1797387361",
-  "./src/words.js": "./src/words.js?v=1797387361",
-  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797387361"
+  "./src/game.js": "./src/game.js?v=1797416131",
+  "./src/ghostlines.js": "./src/ghostlines.js?v=1797416131",
+  "./src/house.js": "./src/house.js?v=1797416131",
+  "./src/layout.js": "./src/layout.js?v=1797416131",
+  "./src/minimap.js": "./src/minimap.js?v=1797416131",
+  "./src/net.js": "./src/net.js?v=1797416131",
+  "./src/voice.js": "./src/voice.js?v=1797416131",
+  "./src/words.js": "./src/words.js?v=1797416131",
+  "./lib/wordfilter.js": "./lib/wordfilter.js?v=1797416131"
 } }</script>
 <script src="lib/peerjs.min.js"></script>
 </head>
@@ -221,7 +223,7 @@
 <div id="hud" class="hide">
   <div id="players" aria-label="Players"></div>
   <div id="slots"><div class="slot" id="slot0"></div><div class="slot" id="slot1"></div></div>
-  <div id="hints">[E] use · [G] drop · [1][2]/wheel swap · [V] walkie · [F] photo · [L] free mouse · [Esc] settings</div>
+  <div id="hints">[E] pick up/open · [Click/F] use gear · [G] drop · [1][2]/wheel swap · [V] walkie · [L] free mouse · [Esc] settings</div>
   <div id="timer"></div>
   <div id="room"></div>
   <div id="cross"></div>
@@ -234,14 +236,14 @@
   <div id="sub"></div>
   <canvas id="map" width="170" height="170" aria-label="Minimap"></canvas>
 </div>
-<div id="book" class="hide"></div>
-<div id="typebox" class="hide"><input id="typed" placeholder="Type a line. (brackets) = whisper. ALL CAPS = shout." aria-label="Type a line"></div>
+<div id="book" class="hide" aria-label="Evidence journal"></div>
+<div id="typebox" class="hide"><input id="typed" placeholder="Type what you'd say out loud (spirit box questions, or... his name)" aria-label="Type what you say"></div>
 <div id="intro" class="hide">
   <div class="bar top"></div><div class="bar bot"></div>
   <div class="where" id="introWhere">13 MAPLE COURT &middot; 8:50 PM &middot; FOR SALE</div>
   <div id="caller"><canvas id="dalePic" width="32" height="32"></canvas><div><b>DALE</b>Dream Key Realty<br><span class="stars">&starf;&starf;&star;&star;&star;</span> <span id="callTime">00:00</span></div></div>
   <div class="line" id="introLine"></div>
-  <div class="skip">Space or click to skip</div>
+  <div class="skip" id="introVotes">Space or click: vote to skip</div>
 </div>
 <div id="flash"></div>
 <div id="slats" class="hide"></div>
@@ -269,6 +271,6 @@
   <span id="endWait" class="small"></span>
 </div></div>
 
-<script type="module" src="src/main.js?v=1797387361"></script>
+<script type="module" src="src/main.js?v=1797416131"></script>
 </body>
 </html>
