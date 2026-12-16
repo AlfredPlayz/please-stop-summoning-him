@@ -141,10 +141,8 @@ game's name, characters, art or levels.
 ## Talking more (round 6 decisions, 2026-12-16)
 - Problem (user): a silent crew could fetch everything and only talk at the end. Chosen fix:
   **spoken actions** and environmental stuff, because rooms all looked alike.
-- **Stuck doors**: every inner doorway ('D', `DOORS` in layout.js) has a door; 4 random ones per round
-  are stuck. A yellow sticky note (and the HUD prompt) shows a password from `DOOR_TEMPLATES`, filled
-  with crew/waiver words. Say it within 2.6 m → it swings open for everyone. Near-misses only show
-  "YOU SAID", no anger. The ghost ignores doors. Closed doors block via `blocked(x, z, stuckSet)`.
+- ~~Stuck doors with spoken passwords~~: removed in round 7 (user: the van/walkie system gives enough
+  reasons to talk). Doors are plain E open/close doors now.
 - **Offerings are spoken**: E at a free symbol only tells you the line; saying `offerLine()`
   ("moon take the casserole") places it. Wrong symbol still costs anger. Deeds still use E.
 - **Room identity**: every room has its own wallpaper (wall-face planes per room) and floor
@@ -152,6 +150,26 @@ game's name, characters, art or levels.
   bath), and Dale's yellow sign over each doorway names the room on the other side ("KITCHEN (chef's
   dream!)") so people can call out where they are.
 - Ideas the user passed on for now: silence feeding the ghost, decoy look-alike items, two-person lifts.
+
+## The van, sanity, slots, walkies, closets (round 7 decisions, 2026-12-16; inspired by co-op ghost-hunting games, but cheap)
+- **Start in the van** on the street (rows Y yard / R street / X fence below the house in MAP). Rusty
+  "SPOOK-AWAY budget ghost removal" van, back doors open, one dying bulb. Dale's intro shows the crew
+  goofing off in the van. The front door (F) is a normal door now (DOORS id 8, `FRONT_DOOR()`).
+- **Sanity** per player, plus anger (user picked both). Drains in the house (faster alone, without a
+  lit flashlight, at higher anger, with the ghost visible nearby), scares take chunks, the van restores
+  it. Sanity 0 → he hunts the lowest-sanity player for 15s (40s cooldown). HUD shows only your own.
+- **The busted monitor** in the van (GHOST-O-METER 3000, refurb): his mood + anger graph, last room he
+  pinged, everyone's sanity. Goes to static more as he gets angry; E to smack it. Readable overlay
+  when you stand at it. The HUD anger bar is gone: you have to go to the van to see it.
+- **Two inventory slots** (1/2 or wheel to switch, G drop). Only the active slot is in your hand.
+  The van has 4 flashlights and 4 walkies. The flashlight only lights when it's the active item.
+- **Walkies**: hold V; anyone holding a walkie hears you, band-passed and crunchy, cutting out more at
+  higher anger. Without a walkie, voice chat is proximity only.
+- **Closets** (CLOSET_DEFS in layout.js, slatted doors): E to hide. He only finds you in there if your
+  mic is loud (> `QUIET` × your normal level); then he drags you out.
+- **Player list** top left (color, name, 📻/💀/🚪) with a client-side mute button per teammate.
+  **L** frees the mouse without opening settings (click the game to re-lock). Key hints bottom left.
+- Clients send loudness relative to their own calibration (`V.level() / V.cal.normal`).
 
 ## Parody bits
 - The ghost is a classic bedsheet ghost wearing a "HELLO my name is" sticker that's scratched out.

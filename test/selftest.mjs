@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { cleanWord, score, saysName, wordEq, PASS, NEAR, rng, makeRelay, tokens, collectCrewWords,
   NOUN, ADJ, PLURAL, VERB, FILLERS, fullName } from '../src/words.js';
-import { Game, offerLine, STUCK_DOORS } from '../src/game.js';
+import { Game, offerLine, SANITY, QUIET } from '../src/game.js';
 import { PERSONAS, replyKind } from '../src/ghostlines.js';
-import { SPOTS, BOOK, CIRCLE, blocked, lootTiles, SPAWN, SYMBOLS, DOORS } from '../src/layout.js';
+import { SPOTS, BOOK, CIRCLE, blocked, lootTiles, SPAWN, SYMBOLS, DOORS, CLOSETS, FRONT_DOOR, inVan, inHouse } from '../src/layout.js';
 
 // Word lists: big, no duplicates, and never containing a possible first name.
 assert.ok(NOUN.length > 200 && ADJ.length > 100 && PLURAL.length > 50 && VERB.length > 40);
@@ -179,20 +179,56 @@ assert.deepEqual(lk.players.B.look, { c: 1, h: 4, f: 0 });
 assert.deepEqual(lk.snapshot().players.find((p) => p.id === 'B').look, { c: 1, h: 4, f: 0 });
 assert.equal(lk.config().crew.length, 2);
 
-// Stuck doors: say the sticky-note password next to the door. Far away or wrong words do nothing.
-const dg = new Game(5, ['A']);
-assert.equal(dg.stuck.size, STUCK_DOORS);
-const di = [...dg.stuck][0], door = DOORS[di];
-assert.ok(blocked(door.x, door.z, dg.stuck), 'a stuck door blocks players');
-assert.ok(!blocked(door.x, door.z, new Set()), 'an open door does not');
-dg.players.A.x = SPAWN.x; dg.players.A.z = SPAWN.z;
-if (Math.hypot(door.x - SPAWN.x, door.z - SPAWN.z) > 3) { dg.say('A', dg.doorLines[di], 'normal'); assert.ok(dg.stuck.has(di), 'too far away'); }
-Object.assign(dg.players.A, { x: door.x, z: door.z + 1 });
-dg.say('A', 'banana', 'normal'); assert.ok(dg.stuck.has(di));
-dg.say('A', dg.doorLines[di], 'normal');
-assert.ok(!dg.stuck.has(di) && dg.flush().some((e) => e.type === 'door' && e.id === di));
-assert.equal(dg.anger, 0, 'door talk costs nothing');
-assert.ok(dg.config().doorLines.length === DOORS.length && dg.snapshot().stuck.length === STUCK_DOORS - 1);
-for (const l of dg.doorLines) assert.ok(!FILLERS.some((f) => tokens(l).includes(f)), 'no door password contains a possible ghost name: ' + l);
+// The crew starts in the van, outside the house. Gear is in the van; loot never spawns outside.
+const vg = new Game(5, ['A', 'B']);
+assert.ok(inVan(vg.players.A) && !inHouse(vg.players.A));
+assert.ok(lootTiles().every(inHouse));
+assert.equal(vg.items.filter((i) => i.kind === 'flashlight').length, 4);
+assert.ok(vg.items.filter((i) => i.kind !== 'deed' && i.kind !== 'offering').every(inVan), 'gear starts in the van');
+
+// Two slots: pick up a flashlight and a walkie; a third item won't fit; G drops the active one.
+const A = vg.players.A, gear = (k, n = 0) => vg.items.filter((i) => i.kind === k)[n];
+const grab = (p, item) => { Object.assign(p, { x: item.x, z: item.z }); vg.use(p.id); };
+grab(A, gear('flashlight')); grab(A, gear('walkie'));
+assert.deepEqual(A.inv, [gear('flashlight').id, gear('walkie').id]);
+assert.equal(A.active, 1, 'the new item goes to hand');
+grab(A, gear('flashlight', 1)); assert.equal(gear('flashlight', 1).holder, null, 'hands full');
+vg.radio('A', true); assert.ok(A.radio, 'walkie in any slot works');
+vg.drop('A'); assert.equal(gear('walkie').holder, null); assert.deepEqual(A.inv, [gear('flashlight').id, null]);
+vg.radio('A', true); assert.ok(!A.radio, 'no walkie, no radio');
+
+// Doors: E toggles the nearest one; closed doors block players.
+const fd = DOORS[FRONT_DOOR()];
+assert.ok(!vg.open.has(fd.id) && blocked(fd.x, fd.z, new Set([fd.id])));
+Object.assign(A, { x: fd.x, z: fd.z + 1.6 }); vg.use('A');
+assert.ok(vg.open.has(fd.id), 'E opens the front door'); vg.use('A'); assert.ok(!vg.open.has(fd.id), 'and closes it');
+
+// Sanity: drains alone in the dark house, slower with a flashlight in hand, comes back in the van.
+const sg = new Game(6, ['A', 'B']), sa = sg.players.A, sb = sg.players.B;
+Object.assign(sa, { x: CIRCLE.x, z: CIRCLE.z - 2.5 }); Object.assign(sb, { x: SPAWN.x, z: SPAWN.z });
+sa.sanity = sb.sanity = 50;
+for (let i = 0; i < 100; i++) sg.update(0.1);
+const darkLoss = 50 - sa.sanity;
+assert.ok(darkLoss > 2 && sb.sanity > 55, 'house drains, van restores');
+const fl = sg.items.find((i) => i.kind === 'flashlight'); sg.give(sa, fl); sa.sanity = 50;
+for (let i = 0; i < 100; i++) sg.update(0.1);
+assert.ok(50 - sa.sanity < darkLoss, 'a flashlight in hand slows the drain');
+
+// Out of sanity: he hunts that player. The van is safe; so is a closet, if you keep quiet.
+const hg = new Game(7, ['A']), ha = hg.players.A;
+Object.assign(ha, { x: CIRCLE.x, z: CIRCLE.z - 2.5, sanity: 0 }); hg.t = 31;
+const hev = hg.update(0.1);
+assert.equal(hg.ghost.mode, 'chase'); assert.equal(hg.ghost.target, 'A');
+assert.ok(hev.some((e) => e.type === 'hunt'));
+const c0 = CLOSETS[0]; Object.assign(ha, { x: c0.fx, z: c0.fz }); hg.use('A');
+assert.equal(ha.hidden, 0);
+ha.loud = 0.2; Object.assign(hg.ghost, { x: c0.x + 0.5, z: c0.z, mode: 'chase', target: 'A', until: hg.t + 10 });
+for (let i = 0; i < 20; i++) hg.update(0.1);
+assert.ok(!ha.down, 'quiet in a closet: safe'); assert.notEqual(hg.ghost.mode, 'chase');
+ha.loud = QUIET + 0.5; Object.assign(hg.ghost, { x: c0.x + 1.5, z: c0.z, mode: 'chase', target: 'A', until: hg.t + 10 });
+for (let i = 0; i < 20; i++) hg.update(0.1);
+assert.ok(ha.down && ha.hidden === -1, 'loud in a closet: found');
+const vg2 = new Game(8, ['A']); vg2.anger = 80; vg2.players.A.loud = 2;
+vg2.update(0.1); assert.notEqual(vg2.ghost.mode, 'hunt', 'he never hunts someone in the van');
 
 console.log('selftest ok');

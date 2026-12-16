@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { buildHouse, buildDoors, itemMesh, ghostMesh, playerMesh } from './house.js';
-import { BOOK, CIRCLE, SPOTS, SPAWN, DOORS, blocked, tileAt, LOOKS, cleanLook } from './layout.js';
+import { BOOK, CIRCLE, SPOTS, SPAWN, DOORS, CLOSETS, TV, ROOMS, FRONT_DOOR, blocked, tileAt, inVan, LOOKS, cleanLook } from './layout.js';
 import { Game, LEVELS, ROUND_TIME, offerLine } from './game.js';
 import { cap, nameHint, cleanWord, NOUN, ADJ } from './words.js';
 const pick = (a) => a[(Math.random() * a.length) | 0];
@@ -35,6 +35,9 @@ const torch = new THREE.SpotLight(0xfff2d0, 14, 18, 0.5, 0.5, 1.5);
 torch.position.set(0.2, -0.15, 0); camera.add(torch); camera.add(torch.target); torch.target.position.set(0, 0, -1);
 
 const house = buildHouse(scene);
+const vanBulb = new THREE.PointLight(0xffc080, 3, 6, 1.5); vanBulb.position.set(11.5, 2.1, 42.3); scene.add(vanBulb); // one dying bulb
+const streetLamp = new THREE.PointLight(0xffa850, 8, 16, 1.4); streetLamp.position.set(19, 3.9, 40.3); scene.add(streetLamp);
+const doors = buildDoors(scene);
 const headlights = new THREE.SpotLight(0xfff8e0, 0, 40, 0.35, 0.6, 1); // the buyers arriving
 headlights.position.set(0, 1.2, 40); scene.add(headlights, headlights.target);
 const ghost = ghostMesh(); ghost.visible = false; scene.add(ghost);
@@ -154,7 +157,10 @@ $('setBtn').onclick = openSettings;
 $('sClose').onclick = closeSettings;
 $('sQuit').onclick = () => location.reload();
 // The browser eats Esc to release the mouse, so losing the mouse mid-round is our cue.
-document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement && inRound() && !typing && !introOn) openSettings(); });
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement) freeMouse = false;
+  else if (inRound() && !typing && !introOn && !freeMouse) openSettings();
+});
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && settingsOpen()) { closeSettings(); e.stopImmediatePropagation(); } }, true);
 
 // ---------- lobby ----------
@@ -273,6 +279,9 @@ function hostOnMessage(from, m) {
   if (m.t === 'pos') game.move(from, +m.x, +m.z, +m.ry, +m.loud || 0);
   else if (m.t === 'use') game.use(from);
   else if (m.t === 'photo') game.photo(from, !!m.hit);
+  else if (m.t === 'drop') game.drop(from);
+  else if (m.t === 'slot') game.slot(from, m.i === 1 ? 1 : 0);
+  else if (m.t === 'radio') game.radio(from, !!m.on);
   else if (m.t === 'say') game.say(from, String(m.text).slice(0, 200), ['whisper', 'normal', 'shout'].includes(m.vol) ? m.vol : 'normal');
 }
 function hostOnLeave(id) {
@@ -306,11 +315,10 @@ function applyCfg(c) {
   for (const m of itemMeshes.values()) m.removeFromParent();
   itemMeshes.clear(); held = null;
   for (const it of cfg.items) { const m = itemMesh(it); scene.add(m); itemMeshes.set(it.id, m); }
-  Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 2, z: SPAWN.z, yaw: 0.6, pitch: 0 }); // facing into the house, toward the book
+  Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 1.2, z: SPAWN.z, yaw: Math.PI / 2, pitch: 0 }); // in the van, facing out the back doors
   $('lobby').classList.add('hide'); $('end').classList.add('hide'); $('hud').classList.remove('hide');
-  headlightsDone = false; house.door.rotation.y = 0; minimap.resetFog();
-  doors.forEach((d) => d.group.removeFromParent());
-  doors = buildDoors(scene, c.doorLines || DOORS.map(() => ''));
+  headlightsDone = false; frontForced = false; minimap.resetFog();
+  doors.forEach((d) => (d.pivot.rotation.y = 0));
   V.stopMenuMusic(); V.startAmbience();
   buildIntroCrew(c.crew || []);
   playIntro(started ? INTRO_AGAIN : introScript(c));
@@ -324,18 +332,18 @@ function applyCfg(c) {
 // Camera shots: [from, to, lookAt]. The camera drifts from 'from' to 'to' while Dale talks.
 const SHOTS = {
   door: [[16.5, 1.7, 31.6], [14.2, 1.65, 29.4], [12.5, 0.9, 26.25]],
-  crew: [[13.4, 1.8, 24.4], [14.0, 1.7, 25.0], [15.9, 0.9, 30.0]],
-  crew2: [[20.2, 1.5, 26.0], [19.6, 1.45, 26.6], [15.6, 0.8, 30.2]],
+  crew: [[5.8, 1.75, 42.6], [7.2, 1.65, 42.4], [11.5, 1.0, 42.3]],    // looking into the van's open back doors
+  crew2: [[13.0, 1.95, 43.2], [12.8, 1.9, 42.9], [9.5, 0.9, 42.0]],   // from the front of the van, back at the crew
   sign: [[16.6, 1.55, 30.2], [17.6, 1.6, 31.0], [18.25, 1.6, 32.5]],
   hall: [[4.5, 1.6, 16.25], [19, 1.6, 16.25], [40, 1.4, 16.25]],
   book: [[13.6, 1.45, 27.8], [12.9, 1.25, 27.1], [12.5, 0.9, 26.0]],
   kitchen: [[19.5, 1.7, 11], [26.5, 1.7, 10.5], [29, 1.1, 3.75]],
-  front: [[13, 1.6, 27.5], [15, 1.6, 29.5], [16.25, 1.2, 32.5]],
+  front: [[8, 1.5, 40], [12, 1.6, 38.5], [16.25, 1.6, 32.5]],        // the house, from the street
   peek: [[31, 1.6, 16.6], [36, 1.6, 16.9], [36.25, 1.3, 11]], // ends square in the bedroom doorway
 };
 // The crew goofs off by the front door while Dale talks. Everyone gets a different bit.
 const ANTICS = ['spin', 'hop', 'faceplant', 'dance', 'bonk', 'corner'];
-const CREW_SPOTS = [[15.3, 30.0], [17.2, 30.3], [16.3, 28.9], [14.4, 29.2]];
+const CREW_SPOTS = [[10.0, 42.0], [11.3, 42.9], [12.4, 42.0], [10.9, 41.6]]; // inside the van
 let introCrew = [];
 function buildIntroCrew(crew) {
   introCrew.forEach((c) => c.mesh.removeFromParent());
@@ -350,13 +358,13 @@ function animateIntroCrew(t) {
   for (const c of introCrew) {
     const m = c.mesh, k = t + c.ph;
     m.visible = introOn;
-    m.position.set(c.x, 0, c.z); m.rotation.set(0, Math.PI * 0.8, 0);
+    m.position.set(c.x, 0.15, c.z); m.rotation.set(0, Math.PI / 2, 0); // van floor; facing out the back
     if (c.bit === 'spin') m.rotation.y = k * 9;
-    if (c.bit === 'hop') m.position.y = Math.abs(Math.sin(k * 5)) * 0.45;
-    if (c.bit === 'faceplant') { m.rotation.x = -Math.PI / 2; m.position.y = 0.3 + (Math.sin(k * 13) > 0.97 ? 0.08 : 0); } // occasional twitch
-    if (c.bit === 'dance') { m.rotation.z = Math.sin(k * 6) * 0.35; m.rotation.y = Math.PI * 0.8 + Math.sin(k * 3) * 0.8; m.position.y = Math.abs(Math.sin(k * 6)) * 0.1; }
-    if (c.bit === 'bonk') { m.rotation.y = 0; m.position.z = 31.2 + Math.max(0, Math.sin(k * 3)) * 0.9; m.position.x = 16.25; } // walks into the front door, again
-    if (c.bit === 'corner') { m.rotation.y = Math.PI * 1.25; m.position.set(13.3, 0, 31.6); } // just staring into the corner
+    if (c.bit === 'hop') m.position.y = 0.15 + Math.abs(Math.sin(k * 5)) * 0.3; // low roof
+    if (c.bit === 'faceplant') { m.rotation.x = -Math.PI / 2; m.position.y = 0.45 + (Math.sin(k * 13) > 0.97 ? 0.08 : 0); } // occasional twitch
+    if (c.bit === 'dance') { m.rotation.z = Math.sin(k * 6) * 0.35; m.rotation.y = Math.PI * 0.8 + Math.sin(k * 3) * 0.8; m.position.y = 0.15 + Math.abs(Math.sin(k * 6)) * 0.1; }
+    if (c.bit === 'bonk') { m.rotation.y = Math.PI; m.position.x = 10.5; m.position.z = 42.0 + Math.max(0, Math.sin(k * 3)) * 1.0; } // walks into the van wall, again
+    if (c.bit === 'corner') { m.rotation.y = -Math.PI / 2; m.position.set(12.7, 0.15, 41.6); } // staring at the static on the monitor
   }
 }
 function introScript(c) {
@@ -439,10 +447,16 @@ addEventListener('keydown', (e) => {
   if (!cfg || ended || introOn || settingsOpen()) return;
   keys.add(e.code);
   if (e.code === 'Enter') { openType(); e.preventDefault(); }
-  if (e.code === 'KeyE') act({ t: 'use' });
+  if (e.code === 'KeyE') { if (tvStatic && nearTV()) { tvStatic = 0; V.sfx.knock(0.8); log('You smacked the monitor. It works now. Somehow.'); } else act({ t: 'use' }); }
+  if (e.code === 'KeyG') act({ t: 'drop' });
+  if (e.code === 'Digit1' || e.code === 'Digit2') act({ t: 'slot', i: e.code === 'Digit1' ? 0 : 1 });
+  if (e.code === 'KeyV' && !e.repeat) setRadio(true);
+  if (e.code === 'KeyL') { freeMouse = true; document.exitPointerLock?.(); }
   if (e.code === 'KeyF') takePhoto();
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('keyup', (e) => { keys.delete(e.code); if (e.code === 'KeyV') setRadio(false); });
+addEventListener('wheel', (e) => { if (cfg && !ended && document.pointerLockElement === canvas) { const p = snap?.players.find((q) => q.id === myId); if (p) act({ t: 'slot', i: 1 - p.active }); } });
+let freeMouse = false; // L frees the mouse to click the player list without opening settings
 canvas.addEventListener('click', () => { if (cfg && !ended) canvas.requestPointerLock?.()?.catch?.(() => {}); });
 addEventListener('mousemove', (e) => {
   if (document.pointerLockElement !== canvas) return;
@@ -513,10 +527,11 @@ function onEvent(e) {
     case 'heard': toast(`YOU SAID: "${e.text}"`, 3000); break;
     case 'emergency': V.sfx.summon(); break;
     case 'hunt': toast('RUN', 1200); V.sfx.sting(); break;
+    case 'closet': if (e.id === myId) { V.sfx.creak(); if (e.out) canvas.requestPointerLock?.()?.catch?.(() => {}); } break;
     case 'won': ended = true; V.sfx.chime(); setTimeout(() => showEnd(e), 3500); break; // let his last words land
     case 'lost':
       ended = true;
-      if (e.reason === 'buyers') { V.sfx.doorbell(); house.door.rotation.y = -1.3; subtitle('Buyers', "Hellooo? We're a little early!"); }
+      if (e.reason === 'buyers') { V.sfx.doorbell(); frontForced = true; subtitle('Buyers', "Hellooo? We're a little early!"); }
       setTimeout(() => showEnd(e), e.reason === 'buyers' ? 3000 : 800);
       break;
   }
@@ -555,11 +570,87 @@ function showEnd(e) {
 function addVoice(id, stream) {
   const a = new Audio(); a.srcObject = stream; a.muted = true; a.play().catch(() => {}); // Chrome won't pipe WebRTC into WebAudio without this
   const src = V.ctx.createMediaStreamSource(stream);
-  const pan = V.ctx.createPanner();
+  const pan = V.ctx.createPanner(), gain = V.ctx.createGain();
   Object.assign(pan, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 2, rolloffFactor: 1.3, maxDistance: 40 });
-  src.connect(pan).connect(V.team);
-  voices.set(id, pan);
+  src.connect(pan).connect(gain).connect(V.team);
+  // Walkie path: tinny band-pass + a bit of distortion, off until they key the radio.
+  const radio = V.ctx.createGain(); radio.gain.value = 0;
+  const wf = V.walkieFilter(); src.connect(wf.input); wf.output.connect(radio).connect(gain);
+  voices.set(id, { pan, gain, radio });
 }
+
+// ---------- the van monitor ("GHOST-O-METER 3000", refurbished) ----------
+const nearTV = () => Math.hypot(me.x - TV.x, me.z - TV.z) < 1.8;
+const angerHist = [];
+function drawTV(lvl) {
+  const g = house.tv.canvas.getContext('2d'), W = 160, H = 120;
+  angerHist.push(snap.anger); if (angerHist.length > 60) angerHist.shift();
+  g.fillStyle = '#061006'; g.fillRect(0, 0, W, H);
+  if (tvStatic) {
+    for (let i = 0; i < 1400; i++) { const v = (Math.random() * 200) | 0; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect((Math.random() * W) | 0, (Math.random() * H) | 0, 2, 1); }
+    g.fillStyle = '#000'; g.fillRect(30, 52, 100, 16); g.fillStyle = '#ddd'; g.font = '8px monospace'; g.fillText('NO SIGNAL - SMACK IT (E)', 34, 63);
+  } else {
+    g.fillStyle = '#5f5'; g.font = '8px monospace';
+    g.fillText('GHOST-O-METER 3000', 4, 10); g.fillStyle = '#3a3'; g.fillText('(refurb)', 100, 10);
+    g.fillStyle = '#5f5'; g.fillText(`MOOD: ${LEVELS[lvl].toUpperCase()}`, 4, 22);
+    g.strokeStyle = '#3a3'; g.strokeRect(4, 25, 152, 22);
+    g.beginPath(); angerHist.forEach((a, i) => g.lineTo(4 + i * 2.55, 46 - a * 0.2)); g.strokeStyle = '#9f9'; g.stroke();
+    const room = ROOMS[tileAt(snap.ghost.x, snap.ghost.z)] || '???';
+    g.fillStyle = '#5f5'; g.fillText(`LAST PING: ${room.toUpperCase()}`, 4, 58);
+    g.fillText('CREW SANITY', 4, 70);
+    snap.players.slice(0, 4).forEach((p, i) => {
+      const y = 76 + i * 11;
+      g.fillStyle = '#3a3'; g.fillText(p.name.slice(0, 9), 4, y + 7);
+      g.strokeStyle = '#3a3'; g.strokeRect(62, y, 70, 7);
+      g.fillStyle = p.sanity < 25 ? '#f55' : '#5f5'; g.fillRect(63, y + 1, (p.sanity / 100) * 68, 5);
+      g.fillStyle = '#5f5'; g.fillText(p.down ? 'X' : String(p.sanity), 136, y + 7);
+    });
+  }
+  g.fillStyle = 'rgba(0,0,0,.25)'; for (let y = 0; y < H; y += 2) g.fillRect(0, y, W, 1); // scanlines
+  house.tv.tex.needsUpdate = true;
+  if (nearTV()) $('crt').getContext('2d').drawImage(house.tv.canvas, 0, 0, 320, 240);
+}
+
+// ---------- walkie-talkies: hold V, everyone with a walkie hears you, crackly ----------
+function setRadio(on) {
+  if (!cfg || ended || radioOn === on) return;
+  const p = snap?.players.find((q) => q.id === myId);
+  if (on && !p?.inv.some((id) => id != null && cfg.items[id].kind === 'walkie')) return log('You need a walkie for that. They\'re in the van.');
+  radioOn = on; V.sfx.squelch(); act({ t: 'radio', on });
+}
+function radioTick(mine, lvl) {
+  const iHave = mine?.inv.some((id) => id != null && cfg.items[id].kind === 'walkie');
+  let anyone = false;
+  for (const p of snap.players) {
+    const v = voices.get(p.id);
+    if (!v || p.id === myId) continue;
+    const on = p.radio && iHave && !muted.has(p.id);
+    const cut = Math.random() < 0.01 + lvl * 0.03; // it cuts out more when he's angry
+    if (on !== !!v.was) { V.sfx.squelch(); v.was = on; }
+    v.radio.gain.value = on && !cut ? 1 : 0;
+    anyone ||= on;
+  }
+  V.setHiss(anyone ? 0.04 : 0);
+}
+
+// ---------- player list (with mute) ----------
+const muted = new Set();
+function drawPlayers() {
+  const rows = snap.players.map((p) => {
+    const self = p.id === myId, c = '#' + LOOKS.colors[p.look?.c ?? 0].toString(16).padStart(6, '0');
+    const state = p.down ? ' 💀' : p.radio ? ' 📻' : p.hidden >= 0 ? ' 🚪' : '';
+    const btn = self || !voices.has(p.id) ? '' : `<button data-mute="${esc(p.id)}" aria-label="${muted.has(p.id) ? 'Unmute' : 'Mute'} ${esc(p.name)}">${muted.has(p.id) ? '🔇' : '🔊'}</button>`;
+    return `<div class="pl"><i style="background:${c}"></i>${esc(p.name)}${self ? ' (you)' : ''}${state}${btn}</div>`;
+  }).join('');
+  if ($('players').dataset.h !== rows) { $('players').innerHTML = rows; $('players').dataset.h = rows; }
+}
+$('players').addEventListener('click', (e) => {
+  const id = e.target.closest('[data-mute]')?.dataset.mute;
+  if (!id) return;
+  if (muted.has(id)) muted.delete(id); else muted.add(id);
+  const v = voices.get(id); if (v) v.gain.gain.value = muted.has(id) ? 0 : 1;
+  $('players').dataset.h = '';
+});
 
 // ---------- book ----------
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -603,7 +694,8 @@ function bookHtml() {
 let headlightsDone = false, headSweep = -1;
 let blackout = 0;
 let flicker = 0, sendT = 0, lastT = performance.now(), bob = 0;
-let doors = [], stuck = new Set();
+let lastHidden = null, closed = new Set(), frontForced = false, tvStatic = 0, tvT = 0, radioOn = false;
+const activeOf = (p) => (p && p.inv[p.active] != null ? cfg.items[p.inv[p.active]] : null);
 let stepDist = 0, nextCreak = 12, nextBeat = 0, lastHeld = null, wasNearBook = false;
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -625,7 +717,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   if (!cfg) { menuFrame(now); renderer.render(scene, camera); return; }
 
-  const loud = V.level();
+  const loud = V.level() / V.cal.normal; // relative to your own calibrated voice
   // Host runs the game and shares it.
   if (game) {
     game.move(myId, me.x, me.z, me.yaw, loud);
@@ -644,14 +736,21 @@ function frame(now) {
   }
   if (!snap) { renderer.render(scene, camera); return; }
 
-  stuck = new Set(snap.stuck || []);
-  doors.forEach((d, i) => { const want = stuck.has(i) ? 0 : -1.7; d.pivot.rotation.y += (want - d.pivot.rotation.y) * Math.min(1, dt * 4); }); // swing open
+  const open = new Set(snap.doors || []);
+  if (frontForced) open.add(FRONT_DOOR());
+  closed = new Set(DOORS.map((d) => d.id).filter((i) => !open.has(i)));
+  doors.forEach((d, i) => { const want = open.has(i) ? -1.7 : 0; d.pivot.rotation.y += (want - d.pivot.rotation.y) * Math.min(1, dt * 4); }); // swing
   const mine = snap.players.find((p) => p.id === myId);
+  const hiddenIn = mine && mine.hidden >= 0 ? CLOSETS[mine.hidden] : null;
+  if (lastHidden && !hiddenIn) { me.x = lastHidden.fx; me.z = lastHidden.fz; } // stepped out (or got dragged out)
+  lastHidden = hiddenIn;
+  $('slats').classList.toggle('hide', !hiddenIn);
   const down = !!mine?.down;
   $('down').classList.toggle('hide', !down || ended);
 
   // Move.
-  if (!down && !typing && !ended && !introOn) {
+  if (hiddenIn) { me.x = hiddenIn.x; me.z = hiddenIn.z; }
+  else if (!down && !typing && !ended && !introOn) {
     const sp = keys.has('ShiftLeft') || keys.has('ShiftRight') ? 5.2 : 3.2;
     let mx = 0, mz = 0;
     if (keys.has('KeyW')) mz -= 1; if (keys.has('KeyS')) mz += 1;
@@ -661,19 +760,20 @@ function frame(now) {
       const s = Math.sin(me.yaw), c = Math.cos(me.yaw);
       const dx = (mx * c + mz * s) / len * sp * dt, dz = (-mx * s + mz * c) / len * sp * dt;
       const ox = me.x, oz = me.z;
-      if (!blocked(me.x + dx, me.z, stuck)) me.x += dx;
-      if (!blocked(me.x, me.z + dz, stuck)) me.z += dz;
+      if (!blocked(me.x + dx, me.z, closed)) me.x += dx;
+      if (!blocked(me.x, me.z + dz, closed)) me.z += dz;
       bob += dt * sp * 2.2;
       // Footsteps, by floor type.
       stepDist += Math.hypot(me.x - ox, me.z - oz);
       if (stepDist > (sp > 4 ? 0.95 : 0.75)) {
         stepDist = 0;
         const ch = tileAt(me.x, me.z);
-        V.sfx.step({ L: 'carpet', B: 'carpet', K: 'tile', A: 'tile', G: 'concrete' }[ch] || 'wood', sp > 4);
+        V.sfx.step({ L: 'carpet', B: 'carpet', K: 'tile', A: 'tile', G: 'concrete', R: 'concrete', Y: 'carpet' }[ch] || 'wood', sp > 4);
       }
     }
   }
   camera.position.set(me.x, (down ? 0.4 : 1.6) + Math.sin(bob) * 0.04, me.z);
+  if (hiddenIn) camera.position.set(hiddenIn.x + hiddenIn.face[0] * 0.15, 1.55, hiddenIn.z + hiddenIn.face[1] * 0.15); // peeking through the slats
   camera.rotation.set(down ? 0.3 : me.pitch, me.yaw, down ? 0.5 : 0);
   if (cine) { // intro cutscene camera
     const t = Math.min(1, (now - cine.t0) / cine.dur), e = t * t * (3 - 2 * t), [a, b, look] = cine.shot;
@@ -688,9 +788,10 @@ function frame(now) {
     if (!o) { o = { mesh: playerMesh(snap.players.indexOf(p), p.name, p.look), x: p.x, z: p.z }; scene.add(o.mesh); others.set(p.id, o); }
     o.x += (p.x - o.x) * Math.min(1, dt * 12); o.z += (p.z - o.z) * Math.min(1, dt * 12);
     o.mesh.position.set(o.x, 0, o.z); o.mesh.rotation.set(p.down ? Math.PI / 2 : 0, p.ry, 0);
-    o.mesh.visible = !introOn; // the intro has its own goofing-off copies
+    o.mesh.visible = !introOn && p.hidden < 0; // the intro has its own goofing-off copies
+    o.mesh.getObjectByName('torch').visible = activeOf(p)?.kind === 'flashlight';
     if (p.down) o.mesh.position.y = 0.3;
-    const pan = voices.get(p.id);
+    const pan = voices.get(p.id)?.pan;
     if (pan) { pan.positionX.value = o.x; pan.positionY.value = 1.6; pan.positionZ.value = o.z; }
   }
   for (const [id, o] of others) if (!snap.players.some((p) => p.id === id)) { o.mesh.removeFromParent(); others.delete(id); }
@@ -701,17 +802,17 @@ function frame(now) {
   }
 
   // Items.
-  held = null;
+  // Only the item in your active slot is in your hand; the other one is in your pocket.
+  held = activeOf(mine);
   for (const it of snap.items) {
-    const m = itemMeshes.get(it.id);
-    m.visible = !it.inBook;
+    const m = itemMeshes.get(it.id), h = it.holder && snap.players.find((p) => p.id === it.holder);
+    m.visible = !it.inBook && (!h || (h.inv[h.active] === it.id && h.hidden < 0));
     if (it.holder === myId) {
-      held = cfg.items[it.id];
       if (m.parent !== camera) { camera.add(m); m.position.set(0.32, -0.38, -0.6); m.rotation.set(0.3, -0.4, 0); }
+      if (cfg.items[it.id].kind === 'flashlight') m.rotation.set(0.05, 0, 0); // pointing where you look
     } else {
       if (m.parent !== scene) { scene.add(m); m.rotation.set(0, 0, 0); }
-      const h = it.holder && snap.players.find((p) => p.id === it.holder);
-      if (h) m.position.set(h.x - Math.sin(h.ry) * 0.45, 0.9, h.z - Math.cos(h.ry) * 0.45);
+      if (h) { m.position.set(h.x - Math.sin(h.ry) * 0.45, 0.9, h.z - Math.cos(h.ry) * 0.45); m.rotation.y = h.ry; }
       else m.position.set(it.x, it.spot !== null ? 0.05 : 0, it.z);
     }
   }
@@ -756,8 +857,13 @@ function frame(now) {
   if (flicker <= 0 && Math.random() < dt * [0, 0.08, 0.2, 0.5, 0.9][lvl]) flicker = 0.1 + Math.random() * 0.35;
   flicker -= dt;
   blackout -= dt;
-  torch.intensity = blackout > 0 ? 0 : flicker > 0 ? (Math.random() < 0.5 ? 0 : 3) : 14;
+  const lit = held?.kind === 'flashlight'; // no flashlight in hand, no light
+  torch.intensity = !lit || blackout > 0 ? 0 : flicker > 0 ? (Math.random() < 0.5 ? 0 : 3) : 14;
   lamp.intensity = blackout > 0 ? 0 : flicker > 0 ? 1 : 6;
+  vanBulb.intensity = Math.random() < 0.03 ? 0.4 : 3; // it's been dying since 2009
+  // The van monitor: redraw twice a second; it goes to static more when he's angry (E on it to smack it).
+  if (now > tvT) { tvT = now + 500; if (!tvStatic && Math.random() < 0.02 + lvl * 0.03) tvStatic = 1; drawTV(lvl); }
+  radioTick(mine, lvl);
 
   updateHud(lvl, loud, down);
   minimap.draw(me, snap, cfg, myId);
@@ -767,8 +873,17 @@ requestAnimationFrame(frame);
 window.__psh = { me, get game() { return game; }, get snap() { return snap; }, shot: (k) => (cine = k && { shot: SHOTS[k], t0: 0, dur: 1, peek: k === 'peek' }), crew: buildIntroCrew, intro: (on) => (introOn = on) }; // console debugging; shot('peek') freezes a cutscene shot
 
 function updateHud(lvl, loud, down) {
-  $('lvl').textContent = LEVELS[lvl];
-  $('anger').querySelector('.bar i').style.width = snap.anger + '%';
+  const mine = snap.players.find((p) => p.id === myId), san = mine?.sanity ?? 100;
+  $('sanNum').textContent = san + '%';
+  Object.assign($('sanity').querySelector('.bar i').style, { width: san + '%', background: san < 25 ? '#b33' : san < 50 ? '#b93' : '#6a6' });
+  $('insane').style.opacity = ended ? 0 : Math.max(0, (60 - san) / 60).toFixed(2);
+  drawPlayers();
+  [0, 1].forEach((i) => {
+    const id = mine?.inv[i], it = id != null ? cfg.items[id] : null, el = $('slot' + i);
+    el.classList.toggle('on', mine?.active === i);
+    el.textContent = `${i + 1}: ${it ? (it.kind === 'deed' ? `Torn deed "${it.label}"` : it.label) : '(empty)'}`;
+  });
+  $('crt').classList.toggle('hide', !nearTV() || ended);
   // In-world clock: the round starts at 8:50 PM, buyers at 9:00.
   const mins = Math.min(10, snap.t / 60);
   const m = 50 + Math.floor(mins);
@@ -787,23 +902,28 @@ function updateHud(lvl, loud, down) {
   if (em) $('emerg').textContent = `EVERYONE SHOUT: "${em.line}" (${em.left}s)`;
   else if (snap.held) $('emerg').textContent = `He's in the circle. Say: "${snap.evict}" (${snap.held}s)`;
 
+  // Mirrors what E does on the host (game.use): same order.
   let prompt = '';
-  const door = [...stuck].find((i) => Math.hypot(DOORS[i].x - me.x, DOORS[i].z - me.z) < 2.6);
-  if (!down && !ended) {
-    const downed = snap.players.find((p) => p.down && p.id !== myId && Math.hypot(p.x - me.x, p.z - me.z) < 1.6);
-    if (downed && !held) prompt = `E: wake up ${downed.name}`;
-    else if (held) {
-      const spot = SPOTS.findIndex((s) => Math.hypot(s.x - me.x, s.z - me.z) < 1.4);
-      if (held.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
-      else if (held.kind === 'offering' && spot >= 0 && !snap.items.some((i) => i.spot === spot)) prompt = `Say it: "${offerLine(SPOTS[spot].name, held.label)}"`;
-      else prompt = door !== undefined ? `The door's stuck. Sticky note: say "${cfg.doorLines[door]}"` : 'E: drop';
-    } else {
-      const it = snap.items.find((i) => !i.holder && !i.inBook && i.spot === null && Math.hypot(i.x - me.x, i.z - me.z) < 1.6);
-      if (it) prompt = `E: pick up ${cfg.items[it.id].kind === 'deed' ? 'torn deed' : cfg.items[it.id].label}`;
-      else if (door !== undefined) prompt = `The door's stuck. Sticky note: say "${cfg.doorLines[door]}"`;
-      else if (!nearBook && Math.hypot(me.x - CIRCLE.x, me.z - CIRCLE.z) < CIRCLE.r + 3) prompt = 'Stand by the book to read it.';
-    }
+  const d2 = (o) => Math.hypot(o.x - me.x, o.z - me.z);
+  if (!down && !ended && mine) {
+    const hid = mine.hidden >= 0;
+    const downed = snap.players.find((p) => p.down && p.id !== myId && d2(p) < 1.6);
+    const spot = SPOTS.findIndex((sp, i) => d2(sp) < 1.4 && !snap.items.some((it) => it.spot === i));
+    const it = snap.items.find((i) => !i.holder && !i.inBook && i.spot === null && d2(i) < 1.6);
+    const closet = CLOSETS.find((c) => Math.hypot(c.fx - me.x, c.fz - me.z) < 1.1 && !snap.players.some((p) => p.hidden === c.id));
+    const door = DOORS.map((d) => [d, d2(d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];
+    const full = mine.inv.every((id) => id != null);
+    if (hid) prompt = 'E: get out · stay quiet in here, he hears you';
+    else if (tvStatic && nearTV()) prompt = 'E: smack the monitor';
+    else if (downed) prompt = `E: wake up ${downed.name}`;
+    else if (held?.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
+    else if (held?.kind === 'offering' && spot >= 0) prompt = `Say it: "${offerLine(SPOTS[spot].name, held.label)}"`;
+    else if (it) prompt = full ? 'Both hands full. G drops what you\'re holding.' : `E: pick up ${cfg.items[it.id].kind === 'deed' ? 'torn deed' : cfg.items[it.id].label}`;
+    else if (closet) prompt = 'E: hide in the closet';
+    else if (door) prompt = `E: ${closed.has(door.id) ? 'open' : 'close'} the door`;
+    else if (!nearBook && d2(CIRCLE) < CIRCLE.r + 3) prompt = 'Stand by the book to read it.';
+    else if (inVan(me) && !mine.inv.some((id) => id != null)) prompt = 'Grab a flashlight and a walkie from the boxes.';
   }
   $('prompt').textContent = prompt;
-  $('held').textContent = held ? (held.kind === 'deed' ? `Torn deed. It reads: "${held.label}"` : `Holding: ${held.label}`) : '';
+  $('held').textContent = '';
 }

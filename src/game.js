@@ -1,7 +1,8 @@
 // Host-side round state. Pure logic: the host runs it; clients just draw what it sends.
-import { rng, pick, makeGhostName, cleanWord, ADJ, makeDoorLine, makeWhisper, makeRelay, makeEvict, makeShout, fullName, cap, score, saysName,
+import { rng, pick, makeGhostName, cleanWord, ADJ, makeWhisper, makeRelay, makeEvict, makeShout, fullName, cap, score, saysName,
   collectCrewWords, PASS, NEAR, tokens } from './words.js';
-import { CIRCLE, BOOK, SPOTS, SYMBOLS, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS } from './layout.js';
+import { CIRCLE, BOOK, SPOTS, SYMBOLS, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS, FRONT_DOOR, CLOSETS, inHouse, inVan,
+  WALKIE_SPOTS, FLASH_SPOTS } from './layout.js';
 import { PERSONAS, fillLine, replyKind } from './ghostlines.js';
 
 export const OFFERINGS = ['Rubber Duck', 'Casserole', 'Live Laugh Love Sign', 'Garden Gnome', 'Scented Candle', "Realtor's Headshot"];
@@ -15,7 +16,9 @@ export const ROUND_TIME = 600;
 export const CALL_PASS = 0.66; // first name + one surname word is enough to call him in
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
-export const STUCK_DOORS = 4;
+// Sanity: drains in the house (faster alone, in the dark, near him), comes back in the van.
+export const SANITY = { drain: 0.12, alone: 1.8, dark: 1.5, nearGhost: 1.5, van: 0.9, huntCooldown: 40, huntTime: 15 };
+export const QUIET = 0.6; // hidden in a closet, he only finds you if you're louder than this (x your normal voice)
 // Offerings are placed by saying this out loud at the symbol, e.g. "moon take the casserole".
 export const offerLine = (symbol, label) => `${symbol} take the ${label}`.toLowerCase();
 
@@ -78,10 +81,12 @@ export class Game {
       this.wanted.push(this.items.length);
       add('offering', label);
     }
-    // Some inner doors are stuck; each opens when someone next to it says its sticky-note password.
-    this.doorLines = DOORS.map(() => makeDoorLine(R, this.crew));
-    const ids = DOORS.map((d) => d.id);
-    this.stuck = new Set(Array.from({ length: Math.min(STUCK_DOORS, ids.length) }, () => ids.splice(Math.floor(R() * ids.length), 1)[0]));
+    // Crew gear in the van: one flashlight and one walkie each (4 of each), in cardboard boxes.
+    for (const [kind, label, spots] of [['flashlight', 'Flashlight', FLASH_SPOTS], ['walkie', 'Walkie-Talkie', WALKIE_SPOTS]])
+      for (const [x, z] of spots) this.items.push({ id: this.items.length, kind, label, x, z, holder: null, spot: null });
+    // Doors: about half the inner ones start open; the front door starts shut.
+    this.open = new Set(DOORS.filter((d) => d.id !== FRONT_DOOR() && R() < 0.5).map((d) => d.id));
+    this.blackoutUntil = 0; this.nextSanityHunt = 30;
     this.ghost = { x: 4 * T, z: 4 * T, vis: 0, mode: 'lurk', target: null, until: 0, caller: null };
     this.nextKnock = 25; this.nextParrot = 20;
     this.persona = pick(R, Object.keys(PERSONAS)); // a new comedy flavor every house
@@ -112,12 +117,13 @@ export class Game {
 
   addPlayer(id, name = id, look) {
     const n = Object.keys(this.players).length;
-    this.players[id] ??= { id, name, x: SPAWN.x + (n - 1.5) * 0.8, z: SPAWN.z, ry: 0, down: false, loud: 0 };
+    this.players[id] ??= { id, name, x: SPAWN.x + (n - 1.5) * 0.6, z: SPAWN.z, ry: Math.PI / 2, down: false, loud: 0,
+      inv: [null, null], active: 0, sanity: 100, hidden: -1, radio: false };
     this.players[id].look = cleanLook(look ?? this.players[id].look, n); // untrusted: clamped
   }
   removePlayer(id) {
+    if (this.players[id]) this.dropAll(this.players[id]);
     delete this.players[id];
-    for (const it of this.items) if (it.holder === id) it.holder = null;
     this.whisperDone.delete(id);
   }
   alive() { return Object.values(this.players).filter((p) => !p.down); }
@@ -145,34 +151,49 @@ export class Game {
     if (why) this.msg(why);
   }
 
+  // --- inventory: two slots each; the active one is what's in your hand ---
+  activeItem(p) { const id = p.inv[p.active]; return id == null ? null : this.items[id]; }
+  hasKind(p, kind) { return p.inv.some((id) => id != null && this.items[id].kind === kind); }
+  give(p, it) {
+    const slot = p.inv[p.active] == null ? p.active : p.inv.indexOf(null);
+    if (slot < 0) return false;
+    p.inv[slot] = it.id; p.active = slot; it.holder = p.id;
+    return true;
+  }
+  takeFrom(p, it) { p.inv = p.inv.map((id) => (id === it.id ? null : id)); it.holder = null; if (it.kind === 'walkie') p.radio = this.hasKind(p, 'walkie') && p.radio; }
+  dropAll(p) { for (const id of p.inv) if (id != null) Object.assign(this.items[id], { holder: null, x: p.x, z: p.z }); p.inv = [null, null]; p.radio = false; }
+
   // --- player actions ---
   move(id, x, z, ry, loud) {
     const p = this.players[id];
     if (!p || p.down) return;
+    p.loud = loud; // relative to their calibrated normal voice
+    if (p.hidden >= 0) return; // stays put inside the closet
     if (Math.hypot(x - p.x, z - p.z) > 3) return; // ignore teleports
-    Object.assign(p, { x, z, ry, loud });
+    Object.assign(p, { x, z, ry });
   }
 
+  // E: whatever makes sense here. Order: leave closet, revive, deed into book, offering hint,
+  // pick up, hide in closet, open/close a door.
   use(id) {
     const p = this.players[id];
     if (!p || p.down || this.phase !== 'play') return;
-    const held = this.items.find((it) => it.holder === id);
-    // Revive a downed teammate.
+    if (p.hidden >= 0) {
+      const c = CLOSETS[p.hidden];
+      Object.assign(p, { hidden: -1, x: c.fx, z: c.fz });
+      return this.emit('closet', { id, c: c.id, out: true });
+    }
     const downed = Object.values(this.players).find((q) => q.down && q.id !== id && dist(p, q) < 1.6);
-    if (downed && !held) { downed.down = false; this.msg(`${p.name} slapped ${downed.name} awake.`); return; }
-    if (held) {
-      if (held.kind === 'deed' && dist(p, BOOK) < 2.2) {
-        held.holder = null; held.inBook = true; held.x = held.z = -99;
-        this.deeds++;
-        this.emit('chime');
-        return;
-      }
-      if (held.kind === 'offering') {
-        const s = this.freeSpotNear(p);
-        if (s >= 0) return this.msg(`Say it out loud: "${offerLine(SYMBOLS[s], held.label)}"`, id);
-      }
-      Object.assign(held, { holder: null, x: p.x + Math.sin(p.ry) * -0.6, z: p.z + Math.cos(p.ry) * -0.6 });
-      return;
+    if (downed) { downed.down = false; downed.sanity = Math.max(downed.sanity, 30); this.msg(`${p.name} slapped ${downed.name} awake.`); return; }
+    const held = this.activeItem(p);
+    if (held?.kind === 'deed' && dist(p, BOOK) < 2.2) {
+      this.takeFrom(p, held); held.inBook = true; held.x = held.z = -99;
+      this.deeds++;
+      return this.emit('chime');
+    }
+    if (held?.kind === 'offering') {
+      const s = this.freeSpotNear(p);
+      if (s >= 0) return this.msg(`Say it out loud: "${offerLine(SYMBOLS[s], held.label)}"`, id);
     }
     let best = null, bd = 1.6;
     for (const it of this.items) {
@@ -180,38 +201,50 @@ export class Game {
       const d = dist(p, it);
       if (d < bd) { bd = d; best = it; }
     }
-    if (best) best.holder = id;
+    if (best) return this.give(p, best) ? undefined : this.msg('Both hands are full. G drops what you\'re holding.', id);
+    const c = CLOSETS.find((c) => dist(p, { x: c.fx, z: c.fz }) < 1.1 && !Object.values(this.players).some((q) => q.hidden === c.id));
+    if (c) { Object.assign(p, { hidden: c.id, x: c.x, z: c.z }); return this.emit('closet', { id, c: c.id }); }
+    const door = DOORS.map((d) => [d, dist(p, d)]).filter(([, dd]) => dd < 2.2).sort((a, b) => a[1] - b[1])[0]?.[0];
+    if (door) {
+      if (this.open.has(door.id)) this.open.delete(door.id); else this.open.add(door.id);
+      this.emit('door', { id: door.id, open: this.open.has(door.id) });
+    }
   }
+  drop(id) {
+    const p = this.players[id], it = p && this.activeItem(p);
+    if (!it || p.down || p.hidden >= 0) return;
+    this.takeFrom(p, it);
+    Object.assign(it, { x: p.x - Math.sin(p.ry) * 0.6, z: p.z - Math.cos(p.ry) * 0.6 });
+  }
+  slot(id, i) { const p = this.players[id]; if (p && (i === 0 || i === 1)) p.active = i; }
+  radio(id, on) { const p = this.players[id]; if (p) p.radio = !!on && !p.down && this.hasKind(p, 'walkie'); }
+  // Scare: knock some sanity off everyone in the house (or just one person).
+  startle(n, who) { for (const p of who ? [who] : this.alive().filter(inHouse)) p.sanity = Math.max(0, p.sanity - n); }
 
   freeSpotNear(p) { return SPOTS.findIndex((sp, i) => dist(p, sp) < 1.4 && !this.items.some((it) => it.spot === i)); }
   placeOffering(p, held, s) {
     if (this.wanted[s] === held.id) {
-      Object.assign(held, { holder: null, spot: s, x: SPOTS[s].x, z: SPOTS[s].z });
+      this.takeFrom(p, held);
+      Object.assign(held, { spot: s, x: SPOTS[s].x, z: SPOTS[s].z });
       this.emit('chime');
     } else {
       const t = pick(this.R, lootTiles());
-      Object.assign(held, { holder: null, x: t.x, z: t.z });
+      this.takeFrom(p, held);
+      Object.assign(held, { x: t.x, z: t.z });
       this.emit('throw', { x: p.x, z: p.z });
       this.rage(COST.wrongSpot, `The ${SYMBOLS[s]} spat out the ${held.label}. It flew somewhere.`);
       this.ghostSay(this.voice.wrongSpot, { item: held.label.toLowerCase(), symbol: SYMBOLS[s].toLowerCase() });
     }
   }
-  // Things you do by saying them: open a stuck door, offer an item at a symbol.
-  // A near-miss just shows what it heard (no anger: speech recognition never costs you here).
+  // Offer an item by saying it at the symbol. A near-miss just shows what it heard (no anger here).
   spokenAction(p, text) {
-    const tryLine = (line, act) => {
-      const sc = score(text, line);
-      if (sc >= PASS) { act(); return true; }
-      if (sc >= NEAR) { this.emit('heard', { to: p.id, text }); return true; }
-      return false;
-    };
-    for (const id of this.stuck)
-      if (dist(p, DOORS[id]) < 2.6 && tryLine(this.doorLines[id], () => {
-        this.stuck.delete(id); this.emit('door', { id }); this.msg(`${p.name} talked the door open.`);
-      })) return true;
-    const held = this.items.find((it) => it.holder === p.id && it.kind === 'offering');
+    const held = [this.activeItem(p), ...p.inv.map((id) => id != null && this.items[id])].find((it) => it?.kind === 'offering');
     const s = held ? this.freeSpotNear(p) : -1;
-    return s >= 0 && tryLine(offerLine(SYMBOLS[s], held.label), () => this.placeOffering(p, held, s));
+    if (s < 0) return false;
+    const sc = score(text, offerLine(SYMBOLS[s], held.label));
+    if (sc >= PASS) { this.placeOffering(p, held, s); return true; }
+    if (sc >= NEAR) { this.emit('heard', { to: p.id, text }); return true; }
+    return false;
   }
 
   photo(id, hit) {
@@ -299,6 +332,9 @@ export class Game {
     const g = this.ghost;
     if (n === 1 && g.mode === 'lurk') // right in front of whoever said it
       Object.assign(g, { mode: 'summoned', x: p.x - Math.sin(p.ry) * 1.8, z: p.z - Math.cos(p.ry) * 1.8, until: this.t + 4 });
+    this.startle(12, p);
+    for (const q of this.alive()) if (q !== p && inHouse(q) && dist(q, p) < 8) this.startle(6, q);
+    if (n === 2) { this.blackoutUntil = this.t + 6; this.startle(8); }
     if (n === 3) {
       const tiles = lootTiles().filter((tl) => dist(tl, p) > 8);
       const far = tiles.length ? pick(this.R, tiles) : g;
@@ -319,7 +355,7 @@ export class Game {
   win() {
     this.ghostSay(this.voice.evicted); // last words
     this.phase = 'won';
-    for (const it of this.items) it.holder = null;
+    for (const p of Object.values(this.players)) this.dropAll(p);
     this.emit('won');
   }
   lose(why, reason) { this.phase = 'lost'; this.why = why; this.emit('lost', { why, reason }); }
@@ -388,12 +424,29 @@ export class Game {
     }
     if (g.mode === 'held') {
       g.x = CIRCLE.x; g.z = CIRCLE.z;
-    } else if (alive.length && (lvl >= 3 || g.mode === 'chase')) {
+    } else {
+      // He only goes after people inside the house, and can't find you in a closet unless you're loud.
+      const findable = (q) => !q.down && inHouse(q) && (q.hidden < 0 || q.loud > QUIET);
+      const prey = alive.filter(findable);
+      // Someone ran out of sanity: he hunts the most rattled person in the house.
+      const broken = prey.filter((q) => q.sanity <= 0);
+      if (broken.length && g.mode !== 'chase' && g.mode !== 'hunt' && this.t > this.nextSanityHunt) {
+        const victim = broken.reduce((a, b) => (b.sanity < a.sanity ? b : a));
+        const tiles = lootTiles().filter((tl) => dist(tl, victim) > 8);
+        const far = tiles.length ? pick(R, tiles) : g;
+        Object.assign(g, { mode: 'chase', target: victim.id, until: this.t + SANITY.huntTime, x: far.x, z: far.z });
+        this.nextSanityHunt = this.t + SANITY.huntCooldown;
+        this.emit('hunt'); this.startle(8);
+        this.msg(`${victim.name} is losing it. He can smell it.`);
+      }
       let target;
-      if (g.mode === 'chase' && this.t < g.until && this.players[g.target] && !this.players[g.target].down) target = this.players[g.target];
-      else if (lvl >= 3) target = alive.reduce((a, b) => (b.loud > a.loud + 0.05 ? b : a.loud > b.loud + 0.05 ? a : dist(b, g) < dist(a, g) ? b : a));
+      const chased = this.players[g.target];
+      if (g.mode === 'chase' && this.t < g.until && chased && findable(chased)) target = chased;
+      else if (lvl >= 3 && prey.length) target = prey.reduce((a, b) => (b.loud > a.loud + 0.05 ? b : a.loud > b.loud + 0.05 ? a : dist(b, g) < dist(a, g) ? b : a));
+      if (g.mode === 'chase' && chased && !findable(chased) && this.t < g.until && !chased.down)
+        this.msg(chased.hidden >= 0 ? `He lost ${chased.name}. Stay quiet in there.` : `${chased.name} made it out. He won't leave the house.`);
       if (target) {
-        if (g.mode !== 'chase' && g.mode !== 'hunt') this.emit('hunt');
+        if (g.mode !== 'chase' && g.mode !== 'hunt') { this.emit('hunt'); this.startle(8); }
         if (g.mode !== 'chase' || this.t >= g.until) g.mode = 'hunt';
         g.target = target.id;
         const d = Math.max(0.001, dist(g, target)), sp = 2.1 + Math.max(0, lvl - 3) * 0.6;
@@ -401,20 +454,30 @@ export class Game {
         g.x += (target.x - g.x) / d * Math.min(d, sp * dt);
         g.z += (target.z - g.z) / d * Math.min(d, sp * dt);
         if (d < 0.8) {
+          if (target.hidden >= 0) { const c = CLOSETS[target.hidden]; Object.assign(target, { hidden: -1, x: c.fx, z: c.fz }); this.emit('closet', { id: target.id, c: c.id, out: true }); }
           target.down = true; this.stats.downs++;
-          for (const it of this.items) if (it.holder === target.id) it.holder = null;
+          this.dropAll(target);
           this.anger = Math.max(0, this.anger - 15);
           this.msg(`${target.name} got got.`);
           this.ghostSay(this.voice.caught);
           const far = pick(R, lootTiles());
           Object.assign(g, { x: far.x, z: far.z, mode: 'lurk' });
         }
-      } else g.mode = 'lurk';
-    } else if (g.mode === 'hunt' || g.mode === 'chase' || (g.mode === 'summoned' && this.t > g.until)) {
-      g.mode = 'lurk';
+      } else if (g.mode === 'hunt' || g.mode === 'chase' || (g.mode === 'summoned' && this.t > g.until)) g.mode = 'lurk';
     }
     g.vis = g.mode === 'lurk' ? 0 : 1;
     this.spot();
+
+    // Sanity.
+    for (const p of alive) {
+      if (inVan(p)) { p.sanity = Math.min(100, p.sanity + SANITY.van * dt); continue; }
+      if (!inHouse(p)) continue;
+      const alone = !alive.some((q) => q !== p && dist(q, p) < 4);
+      const lit = this.activeItem(p)?.kind === 'flashlight' && this.t > this.blackoutUntil;
+      let d = SANITY.drain * (alone ? SANITY.alone : 1) * (lit ? 1 : SANITY.dark) * (1 + lvl * 0.25);
+      if (g.vis && dist(g, p) < 6) d += SANITY.nearGhost;
+      p.sanity = Math.max(0, p.sanity - d * dt);
+    }
 
     if (Object.keys(this.players).length && !alive.length) this.lose('Everyone got got.');
     if (this.t > ROUND_TIME) this.lose('Ding dong. The buyers walked in. He was in the kitchen, making eye contact.', 'buyers');
@@ -446,8 +509,9 @@ export class Game {
       held: g.mode === 'held' ? Math.ceil(g.until - this.t) : 0, seen: [...this.seen],
       emergency: this.emergency && { line: this.emergency.line, left: Math.ceil(this.emergency.until - this.t), done: [...this.emergency.done] },
       ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode },
-      stuck: [...this.stuck],
-      players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down })),
+      doors: [...this.open], blackout: this.t < this.blackoutUntil,
+      players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, sanity: Math.round(p.sanity),
+        inv: p.inv, active: p.active, hidden: p.hidden, radio: p.radio, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down })),
       items: this.items.map((it) => ({ id: it.id, holder: it.holder, spot: it.spot, inBook: !!it.inBook, x: +it.x.toFixed(2), z: +it.z.toFixed(2) })),
     };
   }
@@ -455,7 +519,7 @@ export class Game {
   config() {
     return {
       seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName),
-      waiverQuote: this.waiverQuote(), doorLines: this.doorLines,
+      waiverQuote: this.waiverQuote(),
       crew: Object.values(this.players).map((p) => ({ name: p.name, look: p.look })),
       wanted: this.wanted, items: this.items.map(({ id, kind, label, half }) => ({ id, kind, label, half })),
     };

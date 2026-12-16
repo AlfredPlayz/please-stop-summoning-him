@@ -197,6 +197,11 @@ export const sfx = {
     });
     sfx.knock(1.2);
   },
+  squelch() { // walkie key-up / key-down
+    const n = noise(0.12), bp = ctx.createBiquadFilter(), t = ctx.currentTime;
+    bp.type = 'bandpass'; bp.frequency.value = 2400; bp.Q.value = 1.5;
+    n.connect(bp); env(bp, t, 0.005, 0.3, 0.12).connect(out); n.start(t);
+  },
   thud() {
     const o = ctx.createOscillator(), t = ctx.currentTime;
     o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.3);
@@ -276,3 +281,25 @@ export function startMenuMusic() {
   tick();
 }
 export const stopMenuMusic = () => music?.stop();
+
+// Walkie sound: phone-band filter and a little clipping. One chain per teammate.
+export function walkieFilter() {
+  const hp = ctx.createBiquadFilter(), lp = ctx.createBiquadFilter(), sh = ctx.createWaveShaper();
+  hp.type = 'highpass'; hp.frequency.value = 500; lp.type = 'lowpass'; lp.frequency.value = 2600;
+  const c = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 128 - 1; c[i] = Math.tanh(x * 3); }
+  sh.curve = c; hp.connect(lp).connect(sh);
+  return { input: hp, output: sh };
+}
+// Radio hiss while anyone's transmitting.
+let hiss = null;
+export function setHiss(level) {
+  if (!hiss) {
+    const b = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource(); src.buffer = b; src.loop = true;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 3000;
+    hiss = ctx.createGain(); hiss.gain.value = 0;
+    src.connect(bp).connect(hiss).connect(out); src.start();
+  }
+  hiss.gain.setTargetAtTime(level, ctx.currentTime, 0.05);
+}

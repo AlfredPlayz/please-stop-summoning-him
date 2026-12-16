@@ -1,6 +1,6 @@
 // Builds the house, props, items, ghost and player models with a PS1 look.
 import * as THREE from 'three';
-import { MAP, T, WALL_H, W, H, solid, center, CIRCLE, BOOK, SPOTS, FURNITURE, LOOKS, cleanLook, ROOMS, DOORS } from './layout.js';
+import { MAP, T, WALL_H, W, H, solid, center, CIRCLE, BOOK, SPOTS, FURNITURE, LOOKS, cleanLook, ROOMS, DOORS, CLOSETS, VAN, TV, WALKIE_SPOTS, FLASH_SPOTS } from './layout.js';
 
 // PS1 wobble: snap vertices to a coarse screen grid.
 export function ps1(mat) {
@@ -90,12 +90,39 @@ const TEX = {
     g.fillStyle = '#2a2a2a'; for (let y = 0; y < h; y += 8) for (let x = (y / 8 % 2) * 8; x < w; x += 16) g.fillRect(x, y, 8, 8);
     speckle(g, w, h, 60, '#8a8678');
   }),
+  grass: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#2e3a20'; g.fillRect(0, 0, w, h);
+    speckle(g, w, h, 260, '#3a4a28'); speckle(g, w, h, 80, '#4a3a24'); // dead patches
+  }),
+  asphalt: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#2a2a2c'; g.fillRect(0, 0, w, h);
+    speckle(g, w, h, 300, '#353537'); g.fillStyle = '#1c1c1e'; g.fillRect(3, 20, 12, 1); g.fillRect(14, 21, 6, 1);
+  }),
+  siding: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#8a8478'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#6a655a'; for (let y = 0; y < h; y += 5) g.fillRect(0, y, w, 1);
+    speckle(g, w, h, 70, '#5a554a'); g.fillStyle = 'rgba(40,50,20,.4)'; g.fillRect(0, 24, 32, 8); // moss
+  }),
+  slats: () => canvasTex(32, 64, (g, w, h) => {
+    g.fillStyle = '#4a3426'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#1a120c'; for (let y = 6; y < h - 6; y += 4) { g.fillRect(3, y, 12, 2); g.fillRect(17, y, 12, 2); }
+    g.fillStyle = '#2a1c12'; g.fillRect(15, 0, 2, h); g.fillStyle = '#c0a060'; g.fillRect(13, 32, 2, 3); g.fillRect(17, 32, 2, 3);
+  }),
+  // The crew's van: off-white, rusty, hand-painted logo.
+  van: () => canvasTex(128, 64, (g, w, h) => {
+    g.fillStyle = '#cfc8b4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#8a4a22'; for (let i = 0; i < 40; i++) g.fillRect(Math.random() * w | 0, h - 6 - (Math.random() * 14 | 0), 1 + (Math.random() * 3 | 0), 1 + (Math.random() * 3 | 0));
+    g.fillStyle = '#b02020'; g.font = 'bold 15px Impact, sans-serif'; g.textAlign = 'center'; g.fillText('SPOOK-AWAY', w / 2, 24);
+    g.fillStyle = '#333'; g.font = '9px monospace'; g.fillText('budget ghost removal', w / 2, 36); g.fillText('(est. last tuesday)', w / 2, 46);
+    g.fillStyle = '#777'; g.fillRect(8, 50, 26, 6); g.fillStyle = '#222'; g.font = '5px monospace'; g.fillText("HOW'S MY DRIVING?", 21, 55);
+  }),
   ceiling: () => canvasTex(32, 32, (g, w, h) => { g.fillStyle = '#6e6a60'; g.fillRect(0, 0, w, h); speckle(g, w, h, 200, '#5e5a52'); }),
 };
-const FLOOR = { L: 'carpet', B: 'carpetBlue', K: 'checker', A: 'tile', G: 'concrete', H: 'wood', S: 'wood', D: 'wood' };
+const FLOOR = { L: 'carpet', B: 'carpetBlue', K: 'checker', A: 'tile', G: 'concrete', H: 'wood', S: 'wood', D: 'wood', F: 'wood', Y: 'grass', R: 'asphalt' };
+const OUTSIDE = new Set('YR');
 const WALLS = { L: 'wallpaper', K: 'wallKitchen', B: 'wallBedroom', G: 'wallGarage', H: 'wallHall', S: 'wallStudy', A: 'wallBath' };
 // Dale's labels over each doorway, naming the room on the other side.
-const QUIPS = { G: 'bonus room!', K: "chef's dream!", B: 'cozy!', H: 'great flow!', L: 'open concept!', S: 'home office!', A: 'as is' };
+const QUIPS = { Y: 'curb appeal!', G: 'bonus room!', K: "chef's dream!", B: 'cozy!', H: 'great flow!', L: 'open concept!', S: 'home office!', A: 'as is' };
 
 export function labelTex(lines, { w = 128, h = 64, bg = '#e8e0c8', fg = '#222', font = 12 } = {}) {
   return canvasTex(w, h, (g) => {
@@ -112,12 +139,13 @@ export function buildHouse(scene) {
   const floorGeo = new THREE.PlaneGeometry(T, T).rotateX(-Math.PI / 2);
   const ceilGeo = new THREE.PlaneGeometry(T, T).rotateX(Math.PI / 2);
   // Instanced walls/floors keep it to a handful of draw calls.
-  const walls = [], floors = {}, ceil = [];
+  const walls = [], floors = {}, ceil = [], fences = [];
   for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
     const ch = MAP[r][c], p = center(c, r);
+    if (ch === 'X') { fences.push(p); continue; }
     if (solid(ch)) { walls.push(p); continue; }
     const k = FLOOR[ch] || 'wood';
-    (floors[k] ??= []).push(p); ceil.push(p);
+    (floors[k] ??= []).push(p); if (!OUTSIDE.has(ch)) ceil.push(p);
   }
   const inst = (geo, m, pts, y) => {
     const im = new THREE.InstancedMesh(geo, m, pts.length), o = new THREE.Object3D();
@@ -125,18 +153,22 @@ export function buildHouse(scene) {
     scene.add(im); return im;
   };
   inst(wallGeo, mat('wallpaper'), walls, WALL_H / 2);
+  inst(new THREE.BoxGeometry(T, 1, 0.12), mat('wood'), fences, 0.5); // saggy yard fence on the outer bounds
   // Room-colored wall faces: a plane on every wall face that borders a room tile.
   const faces = {};
   for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
     const ch = MAP[r][c];
-    if (!WALLS[ch]) continue;
+    if (!WALLS[ch] && !OUTSIDE.has(ch)) continue;
     const p = center(c, r);
-    for (const [dc, dr, ry] of [[0, -1, 0], [0, 1, Math.PI], [-1, 0, Math.PI / 2], [1, 0, -Math.PI / 2]])
-      if (solid(MAP[r + dr]?.[c + dc] ?? '#')) (faces[ch] ??= []).push({ x: p.x + dc * (T / 2 - 0.01), z: p.z + dr * (T / 2 - 0.01), ry });
+    for (const [dc, dr, ry] of [[0, -1, 0], [0, 1, Math.PI], [-1, 0, Math.PI / 2], [1, 0, -Math.PI / 2]]) {
+      const n = MAP[r + dr]?.[c + dc] ?? '#';
+      const k = OUTSIDE.has(ch) ? (n === '#' ? 'siding' : null) : solid(n) ? WALLS[ch] : null; // outside: house siding, not fences
+      if (k) (faces[k] ??= []).push({ x: p.x + dc * (T / 2 - 0.01), z: p.z + dr * (T / 2 - 0.01), ry });
+    }
   }
   const faceGeo = new THREE.PlaneGeometry(T, WALL_H);
-  for (const [ch, list] of Object.entries(faces)) {
-    const im = new THREE.InstancedMesh(faceGeo, mat(WALLS[ch]), list.length), o = new THREE.Object3D();
+  for (const [k, list] of Object.entries(faces)) {
+    const im = new THREE.InstancedMesh(faceGeo, mat(k), list.length), o = new THREE.Object3D();
     list.forEach((f, i) => { o.position.set(f.x, WALL_H / 2, f.z); o.rotation.set(0, f.ry, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
     scene.add(im);
   }
@@ -157,12 +189,10 @@ export function buildHouse(scene) {
   for (const [k, pts] of Object.entries(floors)) inst(floorGeo, mat(k), pts, 0);
   inst(ceilGeo, mat('ceiling'), ceil, WALL_H);
 
-  // Front door, on the inside face of the 'F' tile.
   const fr = MAP.findIndex((row) => row.includes('F')), fc = MAP[fr].indexOf('F'), fp = center(fc, fr);
-  const door = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.08), lam({ map: labelTex(['', 'FRONT', 'DOOR', '', '(locked)'], { bg: '#4a2e1c', fg: '#c9a46a', h: 128 }) }));
-  door.position.set(fp.x, 1.05, fp.z - T / 2 - 0.04); scene.add(door);
 
   for (const [x, z, w, d, h, color, label] of FURNITURE) {
+    if (label === 'van') continue; // drawn by buildVan
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lam({ color }));
     m.position.set(x, h / 2, z); m.name = label; scene.add(m);
   }
@@ -192,7 +222,14 @@ export function buildHouse(scene) {
   const top = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.1, 0.11), lam({ color: 0x3050a0 }));
   sole.position.y = 0.025; top.position.set(-0.04, 0.1, 0);
   shoe.add(sole, top); shoe.position.set(BOOK.x + 0.7, 0, BOOK.z + 0.5); shoe.rotation.y = 0.7; scene.add(shoe);
-  return { symbols, book, door };
+  // Closet doors: slatted panels on the open side, so you can peek out.
+  for (const c of CLOSETS) {
+    const [fx, fz] = c.face, m = new THREE.Mesh(new THREE.PlaneGeometry(fx ? c.d : c.w, 2.0), mat('slats'));
+    m.position.set(c.x + fx * (c.w / 2 + 0.01), 1.05, c.z + fz * (c.d / 2 + 0.01));
+    m.rotation.y = Math.atan2(fx, fz); scene.add(m);
+  }
+  const tv = buildVan(scene, mat);
+  return { symbols, book, tv };
 }
 
 function symbolTex(name) {
@@ -211,6 +248,19 @@ export function itemMesh(it) {
   const g = new THREE.Group();
   const add = (geo, color, y = 0, extra = {}) => { const m = new THREE.Mesh(geo, lam({ color, ...extra })); m.position.y = y; g.add(m); return m; };
   switch (it.label) {
+    case 'Flashlight': { // chunky, black, held together with duct tape
+      const body = add(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 6).rotateX(Math.PI / 2), 0x1a1a1a, 0.06);
+      add(new THREE.CylinderGeometry(0.06, 0.045, 0.07, 6).rotateX(Math.PI / 2), 0x2a2a2a, 0.06).position.z = -0.13;
+      add(new THREE.CircleGeometry(0.05, 6), 0xffffcc, 0.06, { emissive: 0x666633 }).position.z = -0.166;
+      add(new THREE.CylinderGeometry(0.038, 0.038, 0.05, 6).rotateX(Math.PI / 2), 0x9a9a9a, 0.06).position.z = 0.03; // tape
+      void body; break;
+    }
+    case 'Walkie-Talkie':
+      add(new THREE.BoxGeometry(0.08, 0.2, 0.045), 0x2e3a24, 0.1);
+      add(new THREE.CylinderGeometry(0.008, 0.008, 0.14, 4), 0x111111, 0.27).position.x = -0.025;
+      add(new THREE.BoxGeometry(0.084, 0.04, 0.05), 0x9a9a9a, 0.06); // tape
+      add(new THREE.BoxGeometry(0.03, 0.02, 0.01), 0xd02020, 0.17, { emissive: 0x400000 }).position.z = -0.025; // the light that means nothing
+      break;
     case 'Rubber Duck': add(new THREE.BoxGeometry(0.3, 0.2, 0.22), 0xf0d020, 0.1); add(new THREE.SphereGeometry(0.1, 6, 5), 0xf0d020, 0.27).position.x = 0.08; add(new THREE.BoxGeometry(0.08, 0.04, 0.08), 0xe07010, 0.26).position.x = 0.2; break;
     case 'Casserole': add(new THREE.CylinderGeometry(0.25, 0.22, 0.14, 8), 0xd0d0d0, 0.07); add(new THREE.CylinderGeometry(0.22, 0.22, 0.02, 8), 0xb06a30, 0.15); break;
     case 'Live Laugh Love Sign': add(new THREE.BoxGeometry(0.6, 0.25, 0.03), 0xffffff, 0.15, { map: labelTex(['Live Laugh', 'Love'], { bg: '#f4eadb', fg: '#6a4a8a', w: 64, h: 32, font: 9 }) }); break;
@@ -263,7 +313,7 @@ export function playerMesh(i, name, look) {
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.2, 7, 6), lam({ color: 0xe0c0a0 }));
   head.position.y = 1.6;
   const torch = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.25, 6).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffffcc }));
-  torch.position.set(0.25, 1.2, -0.3);
+  torch.position.set(0.25, 1.2, -0.3); torch.name = 'torch';
   g.add(body, head, torch);
   const box = (w, h, d, c, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), lam({ color: c })); m.position.set(x, y, z); g.add(m); return m; };
   const cyl = (rt, rb, h, c, y, seg = 8) => { const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), lam({ color: c })); m.position.y = y; g.add(m); return m; };
@@ -286,24 +336,60 @@ export function playerMesh(i, name, look) {
   return g;
 }
 
-// Door panels for this round. Stuck ones carry a sticky note with the password, on both sides.
-// Returns [{ pivot, open }]; main.js swings pivot.rotation.y when a door opens.
-export function buildDoors(scene, lines) {
-  return DOORS.map((d, i) => {
-    const pivot = new THREE.Group(), DW = 1.2;
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(DW, 2.1, 0.08), lam({ color: 0x6a4428 }));
+// Door panels (E opens/closes them). Returns [{ group, pivot }]; main.js swings pivot.rotation.y.
+export function buildDoors(scene) {
+  return DOORS.map((d) => {
+    const pivot = new THREE.Group(), DW = 1.2, front = MAP[d.r][d.c] === 'F';
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(DW, 2.1, 0.08), front
+      ? lam({ map: labelTex(['', 'FRONT', 'DOOR', '', '13'], { bg: '#4a2e1c', fg: '#c9a46a', h: 128 }) }) : lam({ color: 0x6a4428 }));
     panel.position.set(DW / 2, 1.05, 0); pivot.add(panel);
-    const words = lines[i].split(' '), rows = [];
-    while (words.length) rows.push(words.splice(0, 2).join(' '));
-    const tex = labelTex(rows, { w: 64, h: 64, bg: '#f4e050', fg: '#222', font: 9 });
-    for (const z of [-0.05, 0.05]) {
-      const note = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.42), lam({ map: tex }));
-      note.position.set(DW / 2, 1.35, z); if (z < 0) note.rotation.y = Math.PI; pivot.add(note);
-    }
+    const knob = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.18), lam({ color: 0xc0a040 }));
+    knob.position.set(DW - 0.12, 1.0, 0); pivot.add(knob);
     // Hinge on one side of the doorway, in the middle of the wall's depth.
     const g = new THREE.Group(); g.add(pivot); pivot.position.x = -DW / 2;
     g.position.set(d.x, 0, d.z); if (d.along === 'x') g.rotation.y = Math.PI / 2;
     scene.add(g);
     return { group: g, pivot };
   });
+}
+
+// The van: rusty shell with the back doors hanging open, a busted CRT on a milk crate, gear boxes.
+// Returns the TV screen's canvas; main.js draws the ghost readout on it.
+function buildVan(scene, mat) {
+  const paint = lam({ map: TEX.van() }), metal = lam({ color: 0x8a8478 }), dark = lam({ color: 0x2a2a2a });
+  const box = (w, h, d, m, x, y, z, ry = 0) => { const o = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); o.position.set(x, y, z); o.rotation.y = ry; scene.add(o); return o; };
+  const cz = (VAN.z0 + VAN.z1) / 2, L = VAN.x1 - VAN.x0 + 1.6;
+  // Sides: logo on the outside face only; bare dented metal inside. Box faces: +x -x +y -y +z -z.
+  const inside = lam({ color: 0x4a4a44 });
+  box(L, 2.2, 0.12, [metal, metal, metal, metal, inside, paint], VAN.x0 + L / 2 - 0.1, 1.25, VAN.z0 - 0.1);
+  box(L, 2.2, 0.12, [metal, metal, metal, metal, paint, inside], VAN.x0 + L / 2 - 0.1, 1.25, VAN.z1 + 0.1);
+  box(L, 0.1, VAN.z1 - VAN.z0 + 0.3, metal, VAN.x0 + L / 2 - 0.1, 2.35, cz);         // roof
+  box(L, 0.15, VAN.z1 - VAN.z0 + 0.3, dark, VAN.x0 + L / 2 - 0.1, 0.1, cz);           // floor
+  box(1.5, 1.6, 2.6, metal, VAN.x1 + 0.75, 1.0, cz);                                  // cab
+  box(0.05, 0.6, 2.2, lam({ color: 0x223040, emissive: 0x050a10 }), VAN.x1 + 1.52, 1.5, cz); // windshield (cracked, probably)
+  for (const [x, z] of [[VAN.x0 + 0.8, VAN.z0 - 0.15], [VAN.x0 + 0.8, VAN.z1 + 0.15], [VAN.x1 + 0.9, VAN.z0 - 0.15], [VAN.x1 + 0.9, VAN.z1 + 0.15]]) {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.25, 8).rotateX(Math.PI / 2), dark); w.position.set(x, 0.38, z); scene.add(w);
+  }
+  box(1.1, 2.0, 0.06, paint, VAN.x0 - 0.45, 1.15, VAN.z0 - 0.5, -0.9); // back doors, swung wide open
+  box(1.1, 2.0, 0.06, paint, VAN.x0 - 0.45, 1.15, VAN.z1 + 0.5, 0.9);
+  box(0.12, 0.08, 0.3, lam({ color: 0xffeeaa, emissive: 0x555533 }), VAN.x1 + 1.55, 0.8, VAN.z0 + 0.3); // the one working headlight
+  // Gear boxes on the floor by the wall, with Dale-grade labels.
+  for (const [spots, text] of [[FLASH_SPOTS, ['FLASHLIGHTS', '(3 work)']], [WALKIE_SPOTS, ['WALKIES', '(mostly)']]]) {
+    const x = (spots[0][0] + spots.at(-1)[0]) / 2;
+    box(1.6, 0.06, 0.5, lam({ color: 0x9a7a4a }), x, 0.2, spots[0][1]);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.3), lam({ map: labelTex(text, { w: 96, h: 32, bg: '#c8a870', fg: '#222', font: 10 }) }));
+    sign.position.set(x, 0.9, VAN.z1 - 0.02); sign.rotation.y = Math.PI; scene.add(sign);
+  }
+  // The busted monitor: a CRT on a milk crate, facing into the van.
+  box(0.7, 0.8, 0.7, lam({ color: 0x2050a0 }), TV.x + 0.05, 0.4, TV.z);
+  box(0.55, 0.45, 0.5, lam({ color: 0x5a5448 }), TV.x + 0.05, 1.03, TV.z);
+  const c = document.createElement('canvas'); c.width = 160; c.height = 120;
+  const tex = new THREE.CanvasTexture(c); tex.magFilter = tex.minFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.33), new THREE.MeshBasicMaterial({ map: tex }));
+  screen.position.set(TV.x - 0.23, 1.04, TV.z); screen.rotation.y = -Math.PI / 2; scene.add(screen);
+  const note = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), lam({ map: labelTex(['HIT SIDE', 'IF FUZZY'], { w: 48, h: 48, bg: '#f4e050', fg: '#222', font: 8 }) }));
+  note.position.set(TV.x - 0.232, 1.2, TV.z + 0.2); note.rotation.y = -Math.PI / 2; scene.add(note);
+  // A sad street lamp by the curb.
+  box(0.12, 4, 0.12, dark, 19, 2, 40.3);
+  return { canvas: c, tex };
 }
