@@ -138,6 +138,21 @@ game's name, characters, art or levels.
   (door, OPEN HOUSE sign, hallway, book + the last crew's one shoe, kitchen, front door, ghost
   peeking from the bedroom with a sting). `__psh.shot('peek')` freezes a shot for checking.
 
+## Talking more (round 6 decisions, 2026-12-16)
+- Problem (user): a silent crew could fetch everything and only talk at the end. Chosen fix:
+  **spoken actions** and environmental stuff, because rooms all looked alike.
+- **Stuck doors**: every inner doorway ('D', `DOORS` in layout.js) has a door; 4 random ones per round
+  are stuck. A yellow sticky note (and the HUD prompt) shows a password from `DOOR_TEMPLATES`, filled
+  with crew/waiver words. Say it within 2.6 m → it swings open for everyone. Near-misses only show
+  "YOU SAID", no anger. The ghost ignores doors. Closed doors block via `blocked(x, z, stuckSet)`.
+- **Offerings are spoken**: E at a free symbol only tells you the line; saying `offerLine()`
+  ("moon take the casserole") places it. Wrong symbol still costs anger. Deeds still use E.
+- **Room identity**: every room has its own wallpaper (wall-face planes per room) and floor
+  (checker kitchen, blue-carpet bedroom, cinderblock garage, wood-panel hall, green study, blue-tile
+  bath), and Dale's yellow sign over each doorway names the room on the other side ("KITCHEN (chef's
+  dream!)") so people can call out where they are.
+- Ideas the user passed on for now: silence feeding the ghost, decoy look-alike items, two-person lifts.
+
 ## Parody bits
 - The ghost is a classic bedsheet ghost wearing a "HELLO my name is" sticker that's scratched out.
 - The offerings are open-house junk: a "Live Laugh Love" sign, a casserole, a rubber duck…

@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { cleanWord, score, saysName, wordEq, PASS, NEAR, rng, makeRelay, tokens, collectCrewWords,
   NOUN, ADJ, PLURAL, VERB, FILLERS, fullName } from '../src/words.js';
-import { Game } from '../src/game.js';
+import { Game, offerLine, STUCK_DOORS } from '../src/game.js';
 import { PERSONAS, replyKind } from '../src/ghostlines.js';
-import { SPOTS, BOOK, CIRCLE, blocked, lootTiles, SPAWN } from '../src/layout.js';
+import { SPOTS, BOOK, CIRCLE, blocked, lootTiles, SPAWN, SYMBOLS, DOORS } from '../src/layout.js';
 
 // Word lists: big, no duplicates, and never containing a possible first name.
 assert.ok(NOUN.length > 200 && ADJ.length > 100 && PLURAL.length > 50 && VERB.length > 40);
@@ -47,7 +47,7 @@ const goTo = (id, pt) => { P[id].x = pt.x; P[id].z = pt.z; };
 g.update(0.1);
 assert.equal(g.whisper, null, 'whisper page not written yet');
 for (const it of g.items.filter((i) => i.kind === 'deed')) { goTo('A', it); g.use('A'); goTo('A', BOOK); g.use('A'); }
-g.wanted.forEach((id, s) => { goTo('A', g.items[id]); g.use('A'); goTo('A', SPOTS[s]); g.use('A'); });
+g.wanted.forEach((id, s) => { goTo('A', g.items[id]); g.use('A'); goTo('A', SPOTS[s]); g.use('A'); assert.equal(g.items[id].spot, null, 'E alone does not place'); g.say('A', offerLine(SYMBOLS[s], g.items[id].label), 'normal'); });
 assert.equal(g.step, 1);
 g.update(0.1);
 assert.ok(g.whisper && !g.lines);
@@ -108,7 +108,7 @@ assert.equal(e.anger, 15 + 20 + 25);
 const h = new Game(99, ['A']);
 const wrong = h.wanted[1];
 h.players.A.x = h.items[wrong].x; h.players.A.z = h.items[wrong].z; h.use('A');
-h.players.A.x = SPOTS[0].x; h.players.A.z = SPOTS[0].z; h.use('A');
+h.players.A.x = SPOTS[0].x; h.players.A.z = SPOTS[0].z; h.say('A', offerLine(SYMBOLS[0], h.items[wrong].label), 'normal');
 assert.equal(h.items[wrong].spot, null);
 assert.equal(h.anger, 15);
 
@@ -178,5 +178,21 @@ lk.addPlayer('B', 'Bo', { c: 99, h: 4, f: -1, evil: '<script>' });
 assert.deepEqual(lk.players.B.look, { c: 1, h: 4, f: 0 });
 assert.deepEqual(lk.snapshot().players.find((p) => p.id === 'B').look, { c: 1, h: 4, f: 0 });
 assert.equal(lk.config().crew.length, 2);
+
+// Stuck doors: say the sticky-note password next to the door. Far away or wrong words do nothing.
+const dg = new Game(5, ['A']);
+assert.equal(dg.stuck.size, STUCK_DOORS);
+const di = [...dg.stuck][0], door = DOORS[di];
+assert.ok(blocked(door.x, door.z, dg.stuck), 'a stuck door blocks players');
+assert.ok(!blocked(door.x, door.z, new Set()), 'an open door does not');
+dg.players.A.x = SPAWN.x; dg.players.A.z = SPAWN.z;
+if (Math.hypot(door.x - SPAWN.x, door.z - SPAWN.z) > 3) { dg.say('A', dg.doorLines[di], 'normal'); assert.ok(dg.stuck.has(di), 'too far away'); }
+Object.assign(dg.players.A, { x: door.x, z: door.z + 1 });
+dg.say('A', 'banana', 'normal'); assert.ok(dg.stuck.has(di));
+dg.say('A', dg.doorLines[di], 'normal');
+assert.ok(!dg.stuck.has(di) && dg.flush().some((e) => e.type === 'door' && e.id === di));
+assert.equal(dg.anger, 0, 'door talk costs nothing');
+assert.ok(dg.config().doorLines.length === DOORS.length && dg.snapshot().stuck.length === STUCK_DOORS - 1);
+for (const l of dg.doorLines) assert.ok(!FILLERS.some((f) => tokens(l).includes(f)), 'no door password contains a possible ghost name: ' + l);
 
 console.log('selftest ok');

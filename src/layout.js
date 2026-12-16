@@ -48,10 +48,24 @@ export const FURNITURE = [
   [16 * T, 11.2 * T, 1.0, 2.2, 0.6, 0xe8e8e8, 'bathtub'],
   [2.5 * T, 1.5 * T, 2.5, 1.2, 1.2, 0x7a6a4a, 'boxes'],
 ];
+// Inner doorways ('D'). `along`: the axis you walk through it on. `rooms`: the room on each side
+// ([-1 side, +1 side] along that axis).
+export const DOORS = [];
+for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+  if (MAP[r][c] !== 'D') continue;
+  const along = ROOMS[MAP[r - 1]?.[c]] ? 'z' : 'x';
+  const rooms = along === 'z' ? [MAP[r - 1][c], MAP[r + 1][c]] : [MAP[r][c - 1], MAP[r][c + 1]];
+  DOORS.push({ id: DOORS.length, c, r, ...center(c, r), along, rooms });
+}
+export const doorAt = (x, z) => DOORS.findIndex((d) => d.c === Math.floor(x / T) && d.r === Math.floor(z / T));
+
 const PAD = 0.3; // player radius
-export const blocked = (x, z) => {
-  for (const [dx, dz] of [[PAD, 0], [-PAD, 0], [0, PAD], [0, -PAD], [PAD, PAD], [-PAD, -PAD], [PAD, -PAD], [-PAD, PAD]])
+// closed: Set of door ids that are shut (stuck). The ghost ignores doors; players don't.
+export const blocked = (x, z, closed) => {
+  for (const [dx, dz] of [[PAD, 0], [-PAD, 0], [0, PAD], [0, -PAD], [PAD, PAD], [-PAD, -PAD], [PAD, -PAD], [-PAD, PAD]]) {
     if (solid(tileAt(x + dx, z + dz))) return true;
+    if (closed?.size && closed.has(doorAt(x + dx, z + dz))) return true;
+  }
   for (const [fx, fz, w, d] of FURNITURE)
     if (Math.abs(x - fx) < w / 2 + PAD && Math.abs(z - fz) < d / 2 + PAD) return true;
   return false;

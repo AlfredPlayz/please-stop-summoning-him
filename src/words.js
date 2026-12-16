@@ -121,6 +121,17 @@ export function fill(R, tpl, crew = {}, used = new Set()) {
   return { text, fromCrew };
 }
 export const fillFrom = (R, list, crew, used) => fill(R, pick(R, list), crew, used);
+// Stuck doors open when someone near them says the password on the sticky note.
+const DOOR_TEMPLATES = [
+  'open up {adj} {noun}',
+  '{noun} {noun} let me in',
+  'knock knock its the {adj} {noun}',
+  '{adj} {noun} open sesame',
+  'please door i brought a {noun}',
+  'door of {plural} let the {noun} through',
+  'the {noun} is {adj} open up',
+];
+export const makeDoorLine = (R, crew) => fillFrom(R, DOOR_TEMPLATES, crew).text;
 export const makeWhisper = (R, crew) => fillFrom(R, WHISPER_TEMPLATES, crew);
 export const makeEvict = (R, crew) => fillFrom(R, EVICT_TEMPLATES, crew);
 export const makeShout = (R) => fillFrom(R, SHOUT_TEMPLATES).text;

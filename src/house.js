@@ -1,6 +1,6 @@
 // Builds the house, props, items, ghost and player models with a PS1 look.
 import * as THREE from 'three';
-import { MAP, T, WALL_H, W, H, solid, center, CIRCLE, BOOK, SPOTS, FURNITURE, LOOKS, cleanLook } from './layout.js';
+import { MAP, T, WALL_H, W, H, solid, center, CIRCLE, BOOK, SPOTS, FURNITURE, LOOKS, cleanLook, ROOMS, DOORS } from './layout.js';
 
 // PS1 wobble: snap vertices to a coarse screen grid.
 export function ps1(mat) {
@@ -49,9 +49,53 @@ const TEX = {
     g.fillStyle = '#6a6a66'; g.fillRect(0, 0, w, h);
     speckle(g, w, h, 300, '#5a5a56'); g.fillStyle = '#4d4d49'; g.fillRect(4, 10, 14, 1); g.fillRect(17, 11, 8, 1);
   }),
+  // Each room has its own walls so you can tell where you are ("I'm in the pink room").
+  wallKitchen: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#d8c060'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#c0a848'; for (let y = 0; y < h; y += 8) for (let x = (y / 8 % 2) * 8; x < w; x += 16) g.fillRect(x, y, 8, 8);
+    speckle(g, w, h, 40, '#9a8a40');
+  }),
+  wallBedroom: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#b87a90'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#a06478'; for (let x = 0; x < w; x += 6) g.fillRect(x, 0, 2, h);
+    g.fillStyle = '#e0b0c0'; for (let i = 0; i < 6; i++) g.fillRect((i * 11) % w, (i * 7) % h, 2, 2);
+    speckle(g, w, h, 30, '#7a4a5a');
+  }),
+  wallGarage: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#7c7c78'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#5c5c58'; for (let y = 0; y < h; y += 8) { g.fillRect(0, y, w, 1); for (let x = (y / 8 % 2) * 8; x < w; x += 16) g.fillRect(x, y, 1, 8); }
+    speckle(g, w, h, 80, '#666662');
+  }),
+  wallHall: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#6a4a2e'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#563a22'; for (let x = 0; x < w; x += 8) g.fillRect(x, 0, 1, h);
+    speckle(g, w, h, 60, '#7a5a3a');
+  }),
+  wallStudy: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#2e4a36'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#8a7a3a'; for (let y = 4; y < h; y += 16) for (let x = 4; x < w; x += 16) { g.fillRect(x, y - 2, 1, 5); g.fillRect(x - 2, y, 5, 1); }
+    speckle(g, w, h, 50, '#22382a');
+  }),
+  wallBath: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#9ac0c8'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#7aa0a8'; for (let i = 0; i < w; i += 6) { g.fillRect(i, 0, 1, h); g.fillRect(0, i, w, 1); }
+    speckle(g, w, h, 30, '#5a8088');
+  }),
+  carpetBlue: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#34406a'; g.fillRect(0, 0, w, h);
+    speckle(g, w, h, 300, '#2a3458'); speckle(g, w, h, 120, '#46527a');
+  }),
+  checker: () => canvasTex(32, 32, (g, w, h) => {
+    g.fillStyle = '#d8d4c4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#2a2a2a'; for (let y = 0; y < h; y += 8) for (let x = (y / 8 % 2) * 8; x < w; x += 16) g.fillRect(x, y, 8, 8);
+    speckle(g, w, h, 60, '#8a8678');
+  }),
   ceiling: () => canvasTex(32, 32, (g, w, h) => { g.fillStyle = '#6e6a60'; g.fillRect(0, 0, w, h); speckle(g, w, h, 200, '#5e5a52'); }),
 };
-const FLOOR = { L: 'carpet', B: 'carpet', K: 'tile', A: 'tile', G: 'concrete', H: 'wood', S: 'wood', D: 'wood' };
+const FLOOR = { L: 'carpet', B: 'carpetBlue', K: 'checker', A: 'tile', G: 'concrete', H: 'wood', S: 'wood', D: 'wood' };
+const WALLS = { L: 'wallpaper', K: 'wallKitchen', B: 'wallBedroom', G: 'wallGarage', H: 'wallHall', S: 'wallStudy', A: 'wallBath' };
+// Dale's labels over each doorway, naming the room on the other side.
+const QUIPS = { G: 'bonus room!', K: "chef's dream!", B: 'cozy!', H: 'great flow!', L: 'open concept!', S: 'home office!', A: 'as is' };
 
 export function labelTex(lines, { w = 128, h = 64, bg = '#e8e0c8', fg = '#222', font = 12 } = {}) {
   return canvasTex(w, h, (g) => {
@@ -81,6 +125,35 @@ export function buildHouse(scene) {
     scene.add(im); return im;
   };
   inst(wallGeo, mat('wallpaper'), walls, WALL_H / 2);
+  // Room-colored wall faces: a plane on every wall face that borders a room tile.
+  const faces = {};
+  for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+    const ch = MAP[r][c];
+    if (!WALLS[ch]) continue;
+    const p = center(c, r);
+    for (const [dc, dr, ry] of [[0, -1, 0], [0, 1, Math.PI], [-1, 0, Math.PI / 2], [1, 0, -Math.PI / 2]])
+      if (solid(MAP[r + dr]?.[c + dc] ?? '#')) (faces[ch] ??= []).push({ x: p.x + dc * (T / 2 - 0.01), z: p.z + dr * (T / 2 - 0.01), ry });
+  }
+  const faceGeo = new THREE.PlaneGeometry(T, WALL_H);
+  for (const [ch, list] of Object.entries(faces)) {
+    const im = new THREE.InstancedMesh(faceGeo, mat(WALLS[ch]), list.length), o = new THREE.Object3D();
+    list.forEach((f, i) => { o.position.set(f.x, WALL_H / 2, f.z); o.rotation.set(0, f.ry, 0); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
+    scene.add(im);
+  }
+  // Doorways: wall jambs either side, a header with Dale's room sign on each face.
+  const DW = 1.2, DH = 2.1, side = (T - DW) / 2;
+  for (const d of DOORS) {
+    const g = new THREE.Group();
+    for (const sx of [-1, 1]) { const j = new THREE.Mesh(new THREE.BoxGeometry(side, WALL_H, T), mat('wallHall')); j.position.set(sx * (DW / 2 + side / 2), WALL_H / 2, 0); g.add(j); }
+    const top = new THREE.Mesh(new THREE.BoxGeometry(DW, WALL_H - DH, T), mat('wallHall')); top.position.y = DH + (WALL_H - DH) / 2; g.add(top);
+    d.rooms.forEach((room, i) => { // sign on the face toward room i, naming the other room
+      const other = d.rooms[1 - i], dir = i === 0 ? -1 : 1;
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 0.42), lam({ map: labelTex([ROOMS[other].toUpperCase(), `(${QUIPS[other]})`], { w: 128, h: 42, bg: '#e8d860', fg: '#3a2a00', font: 11 }) }));
+      sign.position.set(0, DH + 0.3, dir * (T / 2 + 0.01)); if (dir < 0) sign.rotation.y = Math.PI; g.add(sign);
+    });
+    g.position.set(d.x, 0, d.z); if (d.along === 'x') g.rotation.y = Math.PI / 2;
+    scene.add(g);
+  }
   for (const [k, pts] of Object.entries(floors)) inst(floorGeo, mat(k), pts, 0);
   inst(ceilGeo, mat('ceiling'), ceil, WALL_H);
 
@@ -211,4 +284,26 @@ export function playerMesh(i, name, look) {
     g.add(tag);
   }
   return g;
+}
+
+// Door panels for this round. Stuck ones carry a sticky note with the password, on both sides.
+// Returns [{ pivot, open }]; main.js swings pivot.rotation.y when a door opens.
+export function buildDoors(scene, lines) {
+  return DOORS.map((d, i) => {
+    const pivot = new THREE.Group(), DW = 1.2;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(DW, 2.1, 0.08), lam({ color: 0x6a4428 }));
+    panel.position.set(DW / 2, 1.05, 0); pivot.add(panel);
+    const words = lines[i].split(' '), rows = [];
+    while (words.length) rows.push(words.splice(0, 2).join(' '));
+    const tex = labelTex(rows, { w: 64, h: 64, bg: '#f4e050', fg: '#222', font: 9 });
+    for (const z of [-0.05, 0.05]) {
+      const note = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.42), lam({ map: tex }));
+      note.position.set(DW / 2, 1.35, z); if (z < 0) note.rotation.y = Math.PI; pivot.add(note);
+    }
+    // Hinge on one side of the doorway, in the middle of the wall's depth.
+    const g = new THREE.Group(); g.add(pivot); pivot.position.x = -DW / 2;
+    g.position.set(d.x, 0, d.z); if (d.along === 'x') g.rotation.y = Math.PI / 2;
+    scene.add(g);
+    return { group: g, pivot };
+  });
 }

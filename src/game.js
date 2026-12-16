@@ -1,7 +1,7 @@
 // Host-side round state. Pure logic: the host runs it; clients just draw what it sends.
-import { rng, pick, makeGhostName, cleanWord, ADJ, makeWhisper, makeRelay, makeEvict, makeShout, fullName, cap, score, saysName,
+import { rng, pick, makeGhostName, cleanWord, ADJ, makeDoorLine, makeWhisper, makeRelay, makeEvict, makeShout, fullName, cap, score, saysName,
   collectCrewWords, PASS, NEAR, tokens } from './words.js';
-import { CIRCLE, BOOK, SPOTS, SYMBOLS, SPAWN, T, lootTiles, tileAt, solid, cleanLook } from './layout.js';
+import { CIRCLE, BOOK, SPOTS, SYMBOLS, SPAWN, T, lootTiles, tileAt, solid, cleanLook, DOORS } from './layout.js';
 import { PERSONAS, fillLine, replyKind } from './ghostlines.js';
 
 export const OFFERINGS = ['Rubber Duck', 'Casserole', 'Live Laugh Love Sign', 'Garden Gnome', 'Scented Candle', "Realtor's Headshot"];
@@ -15,6 +15,9 @@ export const ROUND_TIME = 600;
 export const CALL_PASS = 0.66; // first name + one surname word is enough to call him in
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+export const STUCK_DOORS = 4;
+// Offerings are placed by saying this out loud at the symbol, e.g. "moon take the casserole".
+export const offerLine = (symbol, label) => `${symbol} take the ${label}`.toLowerCase();
 
 export class Game {
   // forms: { playerId: { words: [up to 4 free words] } } from Dale's waiver. Re-checked here (trust boundary).
@@ -75,6 +78,10 @@ export class Game {
       this.wanted.push(this.items.length);
       add('offering', label);
     }
+    // Some inner doors are stuck; each opens when someone next to it says its sticky-note password.
+    this.doorLines = DOORS.map(() => makeDoorLine(R, this.crew));
+    const ids = DOORS.map((d) => d.id);
+    this.stuck = new Set(Array.from({ length: Math.min(STUCK_DOORS, ids.length) }, () => ids.splice(Math.floor(R() * ids.length), 1)[0]));
     this.ghost = { x: 4 * T, z: 4 * T, vis: 0, mode: 'lurk', target: null, until: 0, caller: null };
     this.nextKnock = 25; this.nextParrot = 20;
     this.persona = pick(R, Object.keys(PERSONAS)); // a new comedy flavor every house
@@ -161,20 +168,8 @@ export class Game {
         return;
       }
       if (held.kind === 'offering') {
-        const s = SPOTS.findIndex((sp, i) => dist(p, sp) < 1.4 && !this.items.some((it) => it.spot === i));
-        if (s >= 0) {
-          if (this.wanted[s] === held.id) {
-            Object.assign(held, { holder: null, spot: s, x: SPOTS[s].x, z: SPOTS[s].z });
-            this.emit('chime');
-          } else {
-            const t = pick(this.R, lootTiles());
-            Object.assign(held, { holder: null, x: t.x, z: t.z });
-            this.emit('throw', { x: p.x, z: p.z });
-            this.rage(COST.wrongSpot, `The ${SYMBOLS[s]} spat out the ${held.label}. It flew somewhere.`);
-            this.ghostSay(this.voice.wrongSpot, { item: held.label.toLowerCase(), symbol: SYMBOLS[s].toLowerCase() });
-          }
-          return;
-        }
+        const s = this.freeSpotNear(p);
+        if (s >= 0) return this.msg(`Say it out loud: "${offerLine(SYMBOLS[s], held.label)}"`, id);
       }
       Object.assign(held, { holder: null, x: p.x + Math.sin(p.ry) * -0.6, z: p.z + Math.cos(p.ry) * -0.6 });
       return;
@@ -186,6 +181,37 @@ export class Game {
       if (d < bd) { bd = d; best = it; }
     }
     if (best) best.holder = id;
+  }
+
+  freeSpotNear(p) { return SPOTS.findIndex((sp, i) => dist(p, sp) < 1.4 && !this.items.some((it) => it.spot === i)); }
+  placeOffering(p, held, s) {
+    if (this.wanted[s] === held.id) {
+      Object.assign(held, { holder: null, spot: s, x: SPOTS[s].x, z: SPOTS[s].z });
+      this.emit('chime');
+    } else {
+      const t = pick(this.R, lootTiles());
+      Object.assign(held, { holder: null, x: t.x, z: t.z });
+      this.emit('throw', { x: p.x, z: p.z });
+      this.rage(COST.wrongSpot, `The ${SYMBOLS[s]} spat out the ${held.label}. It flew somewhere.`);
+      this.ghostSay(this.voice.wrongSpot, { item: held.label.toLowerCase(), symbol: SYMBOLS[s].toLowerCase() });
+    }
+  }
+  // Things you do by saying them: open a stuck door, offer an item at a symbol.
+  // A near-miss just shows what it heard (no anger: speech recognition never costs you here).
+  spokenAction(p, text) {
+    const tryLine = (line, act) => {
+      const sc = score(text, line);
+      if (sc >= PASS) { act(); return true; }
+      if (sc >= NEAR) { this.emit('heard', { to: p.id, text }); return true; }
+      return false;
+    };
+    for (const id of this.stuck)
+      if (dist(p, DOORS[id]) < 2.6 && tryLine(this.doorLines[id], () => {
+        this.stuck.delete(id); this.emit('door', { id }); this.msg(`${p.name} talked the door open.`);
+      })) return true;
+    const held = this.items.find((it) => it.holder === p.id && it.kind === 'offering');
+    const s = held ? this.freeSpotNear(p) : -1;
+    return s >= 0 && tryLine(offerLine(SYMBOLS[s], held.label), () => this.placeOffering(p, held, s));
   }
 
   photo(id, hit) {
@@ -219,6 +245,7 @@ export class Game {
     }
     const slipped = !p.down && step !== 4 && saysName(text, this.ghostName.first);
     if (slipped) this.summon(p);
+    if (!p.down && this.spokenAction(p, text)) return;
 
     if (step === 1) {
       const s = score(text, this.whisper.text);
@@ -419,6 +446,7 @@ export class Game {
       held: g.mode === 'held' ? Math.ceil(g.until - this.t) : 0, seen: [...this.seen],
       emergency: this.emergency && { line: this.emergency.line, left: Math.ceil(this.emergency.until - this.t), done: [...this.emergency.done] },
       ghost: { x: +g.x.toFixed(2), z: +g.z.toFixed(2), vis: g.vis, mode: g.mode },
+      stuck: [...this.stuck],
       players: Object.values(this.players).map((p) => ({ id: p.id, name: p.name, look: p.look, x: +p.x.toFixed(2), z: +p.z.toFixed(2), ry: +p.ry.toFixed(2), down: p.down })),
       items: this.items.map((it) => ({ id: it.id, holder: it.holder, spot: it.spot, inBook: !!it.inBook, x: +it.x.toFixed(2), z: +it.z.toFixed(2) })),
     };
@@ -427,7 +455,7 @@ export class Game {
   config() {
     return {
       seed: this.seed, ghostName: this.ghostName, full: fullName(this.ghostName),
-      waiverQuote: this.waiverQuote(),
+      waiverQuote: this.waiverQuote(), doorLines: this.doorLines,
       crew: Object.values(this.players).map((p) => ({ name: p.name, look: p.look })),
       wanted: this.wanted, items: this.items.map(({ id, kind, label, half }) => ({ id, kind, label, half })),
     };

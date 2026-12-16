@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { buildHouse, itemMesh, ghostMesh, playerMesh } from './house.js';
-import { BOOK, CIRCLE, SPOTS, SPAWN, blocked, tileAt, LOOKS, cleanLook } from './layout.js';
-import { Game, LEVELS, ROUND_TIME } from './game.js';
+import { buildHouse, buildDoors, itemMesh, ghostMesh, playerMesh } from './house.js';
+import { BOOK, CIRCLE, SPOTS, SPAWN, DOORS, blocked, tileAt, LOOKS, cleanLook } from './layout.js';
+import { Game, LEVELS, ROUND_TIME, offerLine } from './game.js';
 import { cap, nameHint, cleanWord, NOUN, ADJ } from './words.js';
 const pick = (a) => a[(Math.random() * a.length) | 0];
 import { isOffensive } from '../lib/wordfilter.js';
@@ -309,6 +309,8 @@ function applyCfg(c) {
   Object.assign(me, { x: SPAWN.x + (Math.random() - 0.5) * 2, z: SPAWN.z, yaw: 0.6, pitch: 0 }); // facing into the house, toward the book
   $('lobby').classList.add('hide'); $('end').classList.add('hide'); $('hud').classList.remove('hide');
   headlightsDone = false; house.door.rotation.y = 0; minimap.resetFog();
+  doors.forEach((d) => d.group.removeFromParent());
+  doors = buildDoors(scene, c.doorLines || DOORS.map(() => ''));
   V.stopMenuMusic(); V.startAmbience();
   buildIntroCrew(c.crew || []);
   playIntro(started ? INTRO_AGAIN : introScript(c));
@@ -494,6 +496,7 @@ function onEvent(e) {
   switch (e.type) {
     case 'msg': log(e.text); break;
     case 'chime': V.sfx.chime(); break;
+    case 'door': V.sfx.creak(); V.sfx.thud(); break;
     case 'knock': V.sfx.knock(); log('*thud* from the living room.'); break;
     case 'throw': V.sfx.thud(); break;
     case 'flash': V.sfx.flash(); break;
@@ -569,7 +572,8 @@ function bookHtml() {
   const firstName = s.nameKnown ? `<span class="name">${cap(g.first)}</span>` : nameHint(g.first);
   const step = s.step;
   const placed = (i) => s.items.find((it) => it.id === cfg.wanted[i]).spot === i;
-  const offerings = cfg.wanted.map((id, i) => `<div class="line ${placed(i) ? 'done' : ''}">the ${esc(cfg.items[id].label.toUpperCase())} upon the ${SPOTS[i].name}</div>`).join('');
+  const offerings = cfg.wanted.map((id, i) => `<div class="line ${placed(i) ? 'done' : ''}">the ${esc(cfg.items[id].label.toUpperCase())} upon the ${SPOTS[i].name}</div>`).join('')
+    + '<div class="line"><i>Stand on the symbol, hold the offering, and say it out loud: "Moon, take the duck."</i></div>';
   // Words the crew said earlier and the book wrote back are underlined: show, don't tell.
   const crew = new Set(s.crewWords || []);
   const words = (t) => esc(t).split(' ').map((w) => (crew.has(w) ? `<u title="you said this">${w}</u>` : w)).join(' ');
@@ -599,6 +603,7 @@ function bookHtml() {
 let headlightsDone = false, headSweep = -1;
 let blackout = 0;
 let flicker = 0, sendT = 0, lastT = performance.now(), bob = 0;
+let doors = [], stuck = new Set();
 let stepDist = 0, nextCreak = 12, nextBeat = 0, lastHeld = null, wasNearBook = false;
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -639,6 +644,8 @@ function frame(now) {
   }
   if (!snap) { renderer.render(scene, camera); return; }
 
+  stuck = new Set(snap.stuck || []);
+  doors.forEach((d, i) => { const want = stuck.has(i) ? 0 : -1.7; d.pivot.rotation.y += (want - d.pivot.rotation.y) * Math.min(1, dt * 4); }); // swing open
   const mine = snap.players.find((p) => p.id === myId);
   const down = !!mine?.down;
   $('down').classList.toggle('hide', !down || ended);
@@ -654,8 +661,8 @@ function frame(now) {
       const s = Math.sin(me.yaw), c = Math.cos(me.yaw);
       const dx = (mx * c + mz * s) / len * sp * dt, dz = (-mx * s + mz * c) / len * sp * dt;
       const ox = me.x, oz = me.z;
-      if (!blocked(me.x + dx, me.z)) me.x += dx;
-      if (!blocked(me.x, me.z + dz)) me.z += dz;
+      if (!blocked(me.x + dx, me.z, stuck)) me.x += dx;
+      if (!blocked(me.x, me.z + dz, stuck)) me.z += dz;
       bob += dt * sp * 2.2;
       // Footsteps, by floor type.
       stepDist += Math.hypot(me.x - ox, me.z - oz);
@@ -781,17 +788,19 @@ function updateHud(lvl, loud, down) {
   else if (snap.held) $('emerg').textContent = `He's in the circle. Say: "${snap.evict}" (${snap.held}s)`;
 
   let prompt = '';
+  const door = [...stuck].find((i) => Math.hypot(DOORS[i].x - me.x, DOORS[i].z - me.z) < 2.6);
   if (!down && !ended) {
     const downed = snap.players.find((p) => p.down && p.id !== myId && Math.hypot(p.x - me.x, p.z - me.z) < 1.6);
     if (downed && !held) prompt = `E: wake up ${downed.name}`;
     else if (held) {
       const spot = SPOTS.findIndex((s) => Math.hypot(s.x - me.x, s.z - me.z) < 1.4);
       if (held.kind === 'deed' && nearBook) prompt = 'E: put the deed in the book';
-      else if (held.kind === 'offering' && spot >= 0) prompt = `E: place on the ${SPOTS[spot].name}`;
-      else prompt = 'E: drop';
+      else if (held.kind === 'offering' && spot >= 0 && !snap.items.some((i) => i.spot === spot)) prompt = `Say it: "${offerLine(SPOTS[spot].name, held.label)}"`;
+      else prompt = door !== undefined ? `The door's stuck. Sticky note: say "${cfg.doorLines[door]}"` : 'E: drop';
     } else {
       const it = snap.items.find((i) => !i.holder && !i.inBook && i.spot === null && Math.hypot(i.x - me.x, i.z - me.z) < 1.6);
       if (it) prompt = `E: pick up ${cfg.items[it.id].kind === 'deed' ? 'torn deed' : cfg.items[it.id].label}`;
+      else if (door !== undefined) prompt = `The door's stuck. Sticky note: say "${cfg.doorLines[door]}"`;
       else if (!nearBook && Math.hypot(me.x - CIRCLE.x, me.z - CIRCLE.z) < CIRCLE.r + 3) prompt = 'Stand by the book to read it.';
     }
   }
